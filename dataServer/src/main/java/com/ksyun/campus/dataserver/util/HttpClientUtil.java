@@ -20,6 +20,7 @@ import org.apache.hc.core5.util.Timeout;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 @Slf4j
 public class HttpClientUtil {
@@ -70,12 +71,30 @@ public class HttpClientUtil {
         }
     }
 
-    public static String doPost(String url, InputStream inputStream, long length) {
+    // --- 新增的核心方法，支持传递自定义 Headers ---
+    /**
+     * 执行一个POST请求，可以携带自定义的HTTP Headers和流式请求体。
+     * 这是功能最全的POST方法。
+     *
+     * @param url         请求的URL
+     * @param headers     一个包含自定义请求头的Map (可以为null)
+     * @param inputStream 包含请求体数据的输入流
+     * @param length      数据流的长度 (-1表示未知，将使用chunked编码)
+     * @return 响应体的字符串内容，或在失败时返回null
+     */
+    public static String doPost(String url, Map<String, String> headers, InputStream inputStream, long length) {
         HttpPost httpPost = new HttpPost(url);
 
+        // --- 关键修改：添加 Headers ---
+        // 如果传入了headers，则遍历Map并将其添加到请求中
+        if (headers != null && !headers.isEmpty()) {
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                httpPost.addHeader(entry.getKey(), entry.getValue());
+            }
+        }
+
+        // --- 处理请求体流的逻辑保持不变 ---
         if (inputStream != null) {
-            // --- 这是修复后的关键代码 ---
-            // 使用新版API：InputStreamEntity(InputStream, long, ContentType)
             InputStreamEntity reqEntity = new InputStreamEntity(inputStream, length, ContentType.APPLICATION_OCTET_STREAM);
             httpPost.setEntity(reqEntity);
         }
@@ -89,6 +108,22 @@ public class HttpClientUtil {
             throw new RuntimeException(e);
         }
     }
+
+    // --- 将旧方法重构为对新方法的调用，以保持向后兼容 ---
+    /**
+     * 执行POST请求的便捷方法，不带任何自定义Headers。
+     * 内部调用了支持Header的doPost方法。
+     *
+     * @param url         请求的URL
+     * @param inputStream 包含请求体数据的输入流
+     * @param length      数据流的长度
+     * @return 响应体的字符串内容，或在失败时返回null
+     */
+    public static String doPost(String url, InputStream inputStream, long length) {
+        // 调用我们新的、功能更全的 doPost 方法，headers 参数传 null
+        return doPost(url, null, inputStream, length);
+    }
+
 
     public static CloseableHttpResponse doGetForStream(String url) {
         HttpGet httpGet = new HttpGet(url);

@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.net.InetAddress;
+import java.util.Objects;
 
 /**
  * 负责定期向 ZooKeeper 上报本 DataServer 实例的状态信息。
@@ -81,38 +82,51 @@ public class StatusReportService {
         this.myNodePath = "/minfs/dataservers/" + nodeName;
     }
 
+
     /**
      * 获取当前服务器的各项状态指标。
+     * 此方法已修改，可以正确地统计所有命名空间下的文件（块）总数。
+     *
      * @return 包含状态信息的 ServerStatus 对象
      */
     private ServerStatus getCurrentStatus() {
         File storageDir = new File(rootPath);
-        long totalSpace = storageDir.getTotalSpace(); // 总空间 (bytes)
-        long freeSpace = storageDir.getFreeSpace();   // 剩余空间 (bytes)
-        long usedSpace = totalSpace - freeSpace;      // 已用空间 (bytes)
+        long totalSpace = storageDir.getTotalSpace();
+        long freeSpace = storageDir.getFreeSpace();
+        long usedSpace = totalSpace - freeSpace;
 
-        // TODO: 获取更精确的文件/块数量
-        int fileTotal = 0;
-        File[] files = storageDir.listFiles();
-        if (files != null) {
-            fileTotal = files.length;
+        // --- 这是修改后的核心逻辑 ---
+        int totalBlockCount = 0;
+        // 确保根目录存在且是一个目录
+        if (storageDir.exists() && storageDir.isDirectory()) {
+            // 1. 列出所有的命名空间目录 (e.g., [my-fs-1, my-fs-2])
+            File[] namespaceDirs = storageDir.listFiles();
+            if (namespaceDirs != null) {
+                // 2. 遍历每一个命名空间目录
+                for (File namespaceDir : namespaceDirs) {
+                    // 3. 确保它是一个目录，而不是一个意外放错的文件
+                    if (namespaceDir.isDirectory()) {
+                        // 4. 计算该命名空间下的文件数量，并累加到总数中
+                        // Objects.requireNonNull 来避免 listFiles() 返回 null 时出现 NullPointerException
+                        totalBlockCount += Objects.requireNonNull(namespaceDir.listFiles()).length;
+                    }
+                }
+            }
         }
+        log.debug("【状态上报】统计到当前节点总块数为: {}", totalBlockCount);
 
-        // 从配置文件读取 rack 和 zone 信息
         String rack = environment.getProperty("dataserver.rack", "rack-1");
         String zone = environment.getProperty("dataserver.zone", "zone-a");
 
-        return new ServerStatus(totalSpace, usedSpace, fileTotal, rack, zone);
+        // 使用更新后的 totalBlockCount
+        return new ServerStatus(totalSpace, usedSpace, totalBlockCount, rack, zone);
     }
 
-    /**
-     * 用于序列化为JSON的状态数据内部类。
-     */
     @Data
     private static class ServerStatus {
-        private final long capacity; // 总容量 (bytes)
-        private final long useCapacity; // 已用容量 (bytes)
-        private final int fileTotal; // 文件/块总数
+        private final long capacity;
+        private final long useCapacity;
+        private final int fileTotal; // 这个字段现在代表的是“块”总数
         private final String rack;
         private final String zone;
 

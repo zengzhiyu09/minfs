@@ -1,9 +1,6 @@
 package com.ksyun.campus.dataserver.domain;
 
 
-
-import com.ksyun.campus.metaserver.domain.StatInfo;
-
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 

@@ -14,7 +14,7 @@ public interface DataService {
      * @param length 数据的长度
      * @return 写入成功返回 true，否则返回 false
      */
-    boolean writeBlock(String blockId, InputStream inputStream, long length);
+    boolean writeBlock(String fileSystemName,String blockId, InputStream inputStream, long length);
 
     /**
      * 从本地磁盘读取一个数据块。
@@ -22,12 +22,12 @@ public interface DataService {
      * @return 包含数据块内容的输入流；如果块不存在或读取失败，则返回 null。
      *         调用者有责任关闭此输入流。
      */
-    InputStream readBlock(String blockId);
+    InputStream readBlock(String fileSystemName,String blockId);
 
     /**
      * 从本地磁盘删除一个数据块。
      * @param blockId 要删除的数据块的ID
      * @return 删除成功或文件本就不存在时返回 true，否则返回 false
      */
-    boolean deleteBlock(String blockId);
+    boolean deleteBlock(String fileSystemName,String blockId);
 }

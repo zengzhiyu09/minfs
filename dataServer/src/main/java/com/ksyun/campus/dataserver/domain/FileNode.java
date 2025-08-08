@@ -1,9 +1,5 @@
 package com.ksyun.campus.dataserver.domain;
 
-
-
-import com.ksyun.campus.metaserver.domain.StatInfo;
-
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
