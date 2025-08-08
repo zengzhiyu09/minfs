@@ -1,6 +1,7 @@
 package com.ksyun.campus.dataserver.controller;
 
 import com.ksyun.campus.dataserver.services.DataService;
+import com.ksyun.campus.dataserver.services.StatusReportService;
 import com.ksyun.campus.dataserver.util.HttpClientUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,10 +9,7 @@ import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import javax.servlet.http.HttpServletRequest;
 import java.io.IOException;
@@ -36,6 +34,13 @@ public class DataController {
 
     @Autowired
     private DataService dataService;
+    @Autowired
+    private StatusReportService statusReportService;
+    @GetMapping("update")
+    public ResponseEntity<String> updateClusterInfo() {
+        statusReportService.reportStatus();
+    return new ResponseEntity<>(HttpStatus.OK);
+    }
 
     /**
      * 写入数据块（流式处理版本），并根据指令将数据转发给下一个副本节点。

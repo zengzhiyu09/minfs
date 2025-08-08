@@ -19,8 +19,8 @@ public class ZkUtil {
     private ZooKeeper zooKeeper;
 
     // 在 ZooKeeper 中约定的路径
-    private static final String MASTER_META_SERVER_PATH = "/minfs/master"; // 存储主节点地址的路径
-    private static final String PARENT_PATH = "/minfs";                   // 父路径
+    private static final String MASTER_META_SERVER_PATH = "/minfs/metaServers/master"; // 存储主节点地址的路径
+    private static final String PARENT_PATH = "/minfs/metaServers";                   // 父路径
 
     // 使用原子引用类型，保证多线程环境下对 Master 地址的读写安全
     private final AtomicReference<String> masterServerAddress = new AtomicReference<>();

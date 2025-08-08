@@ -18,19 +18,5 @@ public class FsckServices {
     }
 
 
-    public static void main(String[] args) throws Exception {
-//        CuratorFramework client = CuratorFrameworkFactory.newClient("localhost:2181",
-//                1000, 1000,
-//                new ExponentialBackoffRetry(3000, 3));
-//        client.start();
-//        NodeCache nodeCache = new NodeCache(client, "/test");
-//        nodeCache.getListenable().addListener(() -> {
-//            System.out.println(new String(nodeCache.getCurrentData().getData()));
-//        });
-//        nodeCache.start();
-//
-//        PathChildrenCache pathChildrenCache = new PathChildrenCache(client, "/test", true);
 
-
-    }
 }

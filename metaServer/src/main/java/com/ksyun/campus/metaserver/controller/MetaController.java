@@ -1,11 +1,15 @@
 package com.ksyun.campus.metaserver.controller;
 
+import com.ksyun.campus.metaserver.services.MetaService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController("/")
 public class MetaController {
+    @Autowired
+    private MetaService metaService;
     @RequestMapping("stats")
     public ResponseEntity stats(@RequestHeader String fileSystemName,@RequestParam String path){
         return new ResponseEntity(HttpStatus.OK);
@@ -16,6 +20,7 @@ public class MetaController {
     }
     @RequestMapping("mkdir")
     public ResponseEntity mkdir(@RequestHeader String fileSystemName, @RequestParam String path){
+
         return new ResponseEntity(HttpStatus.OK);
     }
     @RequestMapping("listdir")
@@ -29,15 +34,16 @@ public class MetaController {
 
     /**
      * 保存文件写入成功后的元数据信息，包括文件path、size、三副本信息等
-     * @param fileSystemName
-     * @param path
-     * @param offset
-     * @param length
+    // * @param fileSystemName
+    // * @param path
+     //* @param offset
+    // * @param length
      * @return
      */
     @RequestMapping(value = "write")
-    public ResponseEntity commitWrite(@RequestHeader String fileSystemName, @RequestParam String path, @RequestParam int offset, @RequestParam int length){
-        return new ResponseEntity(HttpStatus.OK);
+    public ResponseEntity commitWrite() throws Exception {
+
+        return new ResponseEntity(metaService.pickThreeDataServers(),HttpStatus.OK);
     }
 
     /**
