@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.util.Objects;
 
 /**
@@ -28,7 +29,6 @@ public class StatusReportService {
 
     @Autowired
     private Environment environment;
-
     // 注入数据存储根目录，以便查询磁盘空间
     @Value("${file.storage.root-path:/data/minfs/dataserver}")
     private String rootPath;
@@ -89,8 +89,11 @@ public class StatusReportService {
      *
      * @return 包含状态信息的 ServerStatus 对象
      */
-    private ServerStatus getCurrentStatus() {
-        File storageDir = new File(rootPath);
+    private ServerStatus getCurrentStatus() throws UnknownHostException {
+        String host = InetAddress.getLocalHost().getHostAddress();
+        String port = environment.getProperty("server.port", "8001");
+        String nodeName = (host + ":" + port).replace(":", "-");
+        File storageDir = new File(rootPath+"/"+nodeName);
         long totalSpace = storageDir.getTotalSpace();
         long freeSpace = storageDir.getFreeSpace();
         long usedSpace = totalSpace - freeSpace;
