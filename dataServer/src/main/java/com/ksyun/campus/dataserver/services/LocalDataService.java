@@ -1,12 +1,16 @@
 package com.ksyun.campus.dataserver.services;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.PostConstruct;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -30,7 +34,10 @@ public class LocalDataService implements DataService {
      */
     @Value("${file.storage.root-path:/data/minfs/dataserver}")
     private String rootPath;
-
+    @Autowired
+    private Environment environment;
+    // 例如：/data/minfs/dataserver/192.168.1.101-9001
+    private Path instanceRootPath;
     /**
      * 服务初始化方法，由 Spring 在 Bean 创建并注入所有依赖后自动调用。
      * 核心作用是检查并创建数据存储的根目录，确保后续的写操作有地方可存。
@@ -39,21 +46,28 @@ public class LocalDataService implements DataService {
     @PostConstruct
     public void init() {
         try {
-            // 使用 Paths.get() 创建一个平台无关的路径对象
-            Path storageDir = Paths.get(rootPath);
-            // 检查目录是否存在
-            if (!Files.exists(storageDir)) {
-                // 如果不存在，则创建目录，包括所有必需的父目录 (e.g., /data/minfs)
-                Files.createDirectories(storageDir);
-                log.info("【DataService】成功创建数据存储根目录: {}", rootPath);
+            String host = InetAddress.getLocalHost().getHostAddress();
+            String port = environment.getProperty("server.port", "8001");
+
+            // 将 "ip:port" 格式转换为 "ip-port" 以兼容所有操作系统
+            String nodeName = (host + ":" + port).replace(":", "-");
+
+            // 构建并保存实例专属的根路径
+            this.instanceRootPath = Paths.get(rootPath, nodeName);
+
+            // 检查并创建这个实例专属的目录
+            if (!Files.exists(this.instanceRootPath)) {
+                Files.createDirectories(this.instanceRootPath);
+                log.info("【DataService】成功创建实例专属数据目录: {}", this.instanceRootPath);
             } else {
-                log.info("【DataService】数据存储根目录已存在: {}", rootPath);
+                log.info("【DataService】实例专属数据目录已存在: {}", this.instanceRootPath);
             }
+        } catch (UnknownHostException e) {
+            log.error("【DataService】致命错误：无法获取本机IP地址！", e);
+            throw new RuntimeException("无法获取本机IP地址，服务无法启动。", e);
         } catch (IOException e) {
-            log.error("【DataService】致命错误：创建数据存储根目录失败！路径: {}", rootPath, e);
-            // 这是一个致命错误，因为没有存储目录，服务就无法工作。
-            // 抛出运行时异常会让 Spring Boot 应用启动失败，这是一种“快速失败”(Fail-Fast) 的好策略。
-            throw new RuntimeException("无法创建数据存储目录，服务无法启动。", e);
+            log.error("【DataService】致命错误：创建实例专属数据目录失败！路径: {}", this.instanceRootPath, e);
+            throw new RuntimeException("无法创建实例专属数据目录，服务无法启动。", e);
         }
     }
 
@@ -76,8 +90,7 @@ public class LocalDataService implements DataService {
 
         try {
             // 1. 构建命名空间目录的路径 (e.g., /data/minfs/dataserver/my-fs)
-            Path namespaceDir = Paths.get(rootPath, fileSystemName);
-
+            Path namespaceDir = this.instanceRootPath.resolve(fileSystemName);
             // 2. (关键步骤) 确保这个命名空间的目录存在。如果不存在，则原子性地创建它。
             // 这是实现多租户隔离的核心。
             Files.createDirectories(namespaceDir);
@@ -115,7 +128,7 @@ public class LocalDataService implements DataService {
         }
 
         // 构建包含命名空间的完整文件路径
-        Path filePath = Paths.get(rootPath, fileSystemName, blockId);
+        Path filePath = this.instanceRootPath.resolve(fileSystemName).resolve(blockId);
 
         if (Files.exists(filePath) && Files.isReadable(filePath)) {
             try {
@@ -146,7 +159,7 @@ public class LocalDataService implements DataService {
         }
 
         // 构建包含命名空间的完整文件路径
-        Path filePath = Paths.get(rootPath, fileSystemName, blockId);
+        Path filePath = this.instanceRootPath.resolve(fileSystemName).resolve(blockId);
 
         try {
             // 使用 Files.deleteIfExists()，这个方法的好处是如果文件不存在，它不会抛出异常，而是会静默地返回 false。
