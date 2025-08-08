@@ -93,7 +93,7 @@ public class StatusReportService {
         String host = InetAddress.getLocalHost().getHostAddress();
         String port = environment.getProperty("server.port", "8001");
         String nodeName = (host + ":" + port).replace(":", "-");
-        File storageDir = new File(rootPath+nodeName);
+        File storageDir = new File(rootPath+"/"+nodeName);
         long totalSpace = storageDir.getTotalSpace();
         long freeSpace = storageDir.getFreeSpace();
         long usedSpace = totalSpace - freeSpace;
