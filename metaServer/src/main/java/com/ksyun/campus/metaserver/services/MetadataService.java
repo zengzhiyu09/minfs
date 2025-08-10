@@ -28,7 +28,7 @@ public class MetadataService {
      * 在 MetaService 启动时，从 SQLite 加载整个文件系统元数据到内存中。
      * 假设数据库中存有 /dir1 /dir1/dir2
      * 那么在map中的根节点“/" 的children列表存有dir1，dir1的children列表存有dir2
-     * @return 恢复的根目录节点；数据库加载失败返回 null
+     * @return 恢复的根目录节点；数据库为空或加载失败返回 null
      */
     public synchronized INode loadFileSystem() {
         DirectoryNode root = new DirectoryNode("/");
@@ -38,7 +38,7 @@ public class MetadataService {
         try {
             // 1. 先从 inodes 表加载所有文件和目录节点 放入pathMap
             List<Inode> inodes = inodeMapper.findAllOrderedByPathLength();
-            if(inodes.isEmpty()){
+            if(inodes.isEmpty()){//数据库为空 返回null
                 return null;
             }
             // 按路径长度排序，可以确保在遍历子节点时，其父节点一定已经被遍历过

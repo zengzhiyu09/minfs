@@ -3,13 +3,17 @@ package com.ksyun.campus.metaserver.services;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ksyun.campus.metaserver.domain.DataServerMsg;
+import com.ksyun.campus.metaserver.domain.DirectoryNode;
+import com.ksyun.campus.metaserver.domain.INode;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.curator.framework.CuratorFramework;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
+import javax.annotation.PostConstruct;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -24,6 +28,32 @@ public class MetaService {
     private final RestTemplate restTemplate = new RestTemplate();
     // 优化：使用单例Random避免频繁创建实例
     private static final Random RANDOM = new Random();
+    @Autowired
+    private MetadataService metadataService;
+    private final Map<String, INode> fileSystemRoots = new ConcurrentHashMap<>();
+    /**
+     * 服务初始化，由Spring在Bean创建后调用。
+     */
+    @PostConstruct
+    public void init() throws Exception {
+        // 尝试从 SQLite 数据库加载元数据以恢复状态
+        INode loadedRoot = metadataService.loadFileSystem();
+
+        if (loadedRoot != null) {
+            fileSystemRoots.put("default", loadedRoot);//todo：命名空间隔离
+            log.info("【MetaService】已从持久化存储中恢复元数据。");
+        } else {
+            // 如果加载失败或数据库为空，创建一个新的文件系统，并持久化根目录
+            DirectoryNode root = new DirectoryNode("/");
+            fileSystemRoots.put("default", root);
+            log.info("【MetaService】已初始化新的空元数据。");
+            metadataService.saveINode(root);
+        }
+
+        // 启动对DataServer节点的监听
+        //watchDataServers();
+    }
+    //todo:文件操作
 
     public List<String> pickThreeDataServers() throws Exception {
         List<DataServerMsg> allServers = new ArrayList<>();
