@@ -1,0 +1,2 @@
+sqlite:
+  path: D:\\tmp\\data\\minfs\\metaserver.db #注意修改 本地要先创建db文件和表
