@@ -1,4 +1,8 @@
 package com.ksyun.campus.metaserver.util;
+
+import java.lang.reflect.Array;
+import java.util.Arrays;
+
 /**
  * 定义了一个配置类，用来封装创建HttpClient所需的所有参数，如超时时间、连接数、重试次数等
  */
@@ -72,6 +76,7 @@ public class HttpClientConfig {
 		this.connectionTTL = connectionTTL;
 		return this;
 	}
+
 	public int getMaxConnections() {
 		return maxConnections;
 	}

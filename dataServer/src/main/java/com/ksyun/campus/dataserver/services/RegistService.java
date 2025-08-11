@@ -44,7 +44,9 @@ public class RegistService implements ApplicationRunner {
     private static final String DATA_SERVER_REGISTRY_PATH = "/minfs/dataservers";
 
     private final ObjectMapper objectMapper = new ObjectMapper();
-
+private static long totalSize = 0;
+private static int fileCount = 0;
+private static  final long capacity =  1024 * 1024 * 1024L;
     /**
      * Spring Boot 应用启动后会自动调用此方法。
      * @param args 应用程序启动参数
@@ -105,22 +107,45 @@ public class RegistService implements ApplicationRunner {
      * @return 序列化为 byte[] 的 JSON 数据
      */
     private byte[] buildInitialNodeData() throws Exception {
-        File storageDir = new File(rootPath);
-        long totalSpace = storageDir.getTotalSpace();
-        long freeSpace = storageDir.getFreeSpace();
-
+        String host = InetAddress.getLocalHost().getHostAddress();
+        String port = environment.getProperty("server.port", "8001");
+        String nodeName = host + "-" + port;
+        File storageDir = new File(rootPath+"/"+nodeName);
+        calculateDirectorySize(storageDir);
         String rack = environment.getProperty("dataserver.rack", "rack-default");
         String zone = environment.getProperty("dataserver.zone", "zone-default");
 
         Map<String, Object> statusMap = new HashMap<>();
-        statusMap.put("capacity", totalSpace);
-        statusMap.put("useCapacity", totalSpace - freeSpace);
-        statusMap.put("fileTotal", 0); // 初始时文件/块数为0
+        statusMap.put("capacity", capacity);
+        statusMap.put("useCapacity", totalSize);
+        statusMap.put("fileTotal", fileCount); // 初始时文件/块数为0
         statusMap.put("rack", rack);
         statusMap.put("zone", zone);
 
         return objectMapper.writeValueAsBytes(statusMap);
     }
+
+    /**
+     * 递归计算目录大小和文件数量
+     * @param file 要计算的文件或目录
+     */
+    private  void calculateDirectorySize(File file) {
+        if (file.isDirectory()) {
+            // 如果是目录，获取所有子文件和子目录
+            File[] files = file.listFiles();
+            if (files != null) {
+                for (File childFile : files) {
+                    // 递归处理每个子文件/目录
+                    calculateDirectorySize(childFile);
+                }
+            }
+        } else {
+            // 如果是文件，累加大小和数量
+            totalSize += file.length();
+            fileCount++;
+        }
+    }
+
 
     /**
      * 内部辅助方法：确保 ZK 上的父路径存在。

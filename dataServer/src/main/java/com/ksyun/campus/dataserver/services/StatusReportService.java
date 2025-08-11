@@ -35,6 +35,30 @@ public class StatusReportService {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
     private String myNodePath; // 缓存本实例在ZK中的节点路径
+   private static long fileSize;
+   private static int fileCount;
+    private static  final long capacity =  1024 * 1024 * 1024L;
+
+    /**
+     * 递归计算目录大小和文件数量
+     * @param file 要计算的文件或目录
+     */
+    private  void calculateDirectorySize(File file) {
+        if (file.isDirectory()) {
+            // 如果是目录，获取所有子文件和子目录
+            File[] files = file.listFiles();
+            if (files != null) {
+                for (File childFile : files) {
+                    // 递归处理每个子文件/目录
+                    calculateDirectorySize(childFile);
+                }
+            }
+        } else {
+            // 如果是文件，累加大小和数量
+            fileSize += file.length();
+            fileCount++;
+        }
+    }
 
     /**
      * 定时任务，每分钟执行一次。
@@ -90,39 +114,20 @@ public class StatusReportService {
      * @return 包含状态信息的 ServerStatus 对象
      */
     private ServerStatus getCurrentStatus() throws UnknownHostException {
+        fileSize=0;
+        fileCount=0;
         String host = InetAddress.getLocalHost().getHostAddress();
         String port = environment.getProperty("server.port", "8001");
         String nodeName = (host + ":" + port).replace(":", "-");
         File storageDir = new File(rootPath+"/"+nodeName);
-        long totalSpace = storageDir.getTotalSpace();
-        long freeSpace = storageDir.getFreeSpace();
-        long usedSpace = totalSpace - freeSpace;
+        calculateDirectorySize(storageDir);
 
-        // --- 这是修改后的核心逻辑 ---
-        int totalBlockCount = 0;
-        // 确保根目录存在且是一个目录
-        if (storageDir.exists() && storageDir.isDirectory()) {
-            // 1. 列出所有的命名空间目录 (e.g., [my-fs-1, my-fs-2])
-            File[] namespaceDirs = storageDir.listFiles();
-            if (namespaceDirs != null) {
-                // 2. 遍历每一个命名空间目录
-                for (File namespaceDir : namespaceDirs) {
-                    // 3. 确保它是一个目录，而不是一个意外放错的文件
-                    if (namespaceDir.isDirectory()) {
-                        // 4. 计算该命名空间下的文件数量，并累加到总数中
-                        // Objects.requireNonNull 来避免 listFiles() 返回 null 时出现 NullPointerException
-                        totalBlockCount += Objects.requireNonNull(namespaceDir.listFiles()).length;
-                    }
-                }
-            }
-        }
-        log.debug("【状态上报】统计到当前节点总块数为: {}", totalBlockCount);
 
         String rack = environment.getProperty("dataserver.rack", "rack-1");
         String zone = environment.getProperty("dataserver.zone", "zone-a");
 
         // 使用更新后的 totalBlockCount
-        return new ServerStatus(totalSpace, usedSpace, totalBlockCount, rack, zone);
+        return new ServerStatus(capacity, fileSize, fileCount, rack, zone);
     }
 
     @Data

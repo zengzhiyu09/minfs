@@ -106,7 +106,6 @@ private void unLock(){
         String path = "/minfs/metaServers/"+host+":" + port;
         client.create().withMode(CreateMode.EPHEMERAL).forPath(path);
 
-        // todo 将本实例信息注册至zk中心，包含信息 ip、port
     }
 
     @Override
