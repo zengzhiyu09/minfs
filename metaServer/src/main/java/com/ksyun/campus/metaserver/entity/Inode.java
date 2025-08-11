@@ -13,6 +13,7 @@ public class Inode {
     private Integer type;
     private Long size;
     private Long mtime;
+    private String fileSystem;
 
     public void setType(FileType type){
         this.type = type.getCode();

@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -22,18 +23,19 @@ class SQLiteTest {
     private MetadataService metadataService;
     @Test
     void testSaveNode(){//只写入数据库不写入map
-        boolean b = metadataService.saveINode(new FileNode("/test"));
+        String fileSystemName = "default";
+        boolean b = metadataService.saveINode(fileSystemName,new FileNode("/test"));
         assertTrue(b);
-        boolean b2 = metadataService.saveINode(new DirectoryNode("/dir"));
-        boolean b1 = metadataService.saveINode(new DirectoryNode("/dir/subdir1"));
-        metadataService.saveINode(new FileNode("/dir/subdir1/test.txt"));
+        boolean b2 = metadataService.saveINode(fileSystemName,new DirectoryNode("/dir"));
+        boolean b1 = metadataService.saveINode(fileSystemName,new DirectoryNode("/dir/subdir1"));
+        metadataService.saveINode(fileSystemName,new FileNode("/dir/subdir1/test.txt"));
         assertTrue(b2&&b1);
 
     }
     @Test
     void testLoadNode(){//把数据库的数据加载到map中
-        INode iNode = metadataService.loadFileSystem();
-        DirectoryNode directoryNode = (DirectoryNode) iNode;
+        Map<String, INode> mp = metadataService.loadFileSystem();
+        DirectoryNode directoryNode = (DirectoryNode) mp.get("default");
         assertNotNull(directoryNode);//返回的一直是根节点"/"
         System.out.println(directoryNode.toStatInfo().toString());
     }
@@ -43,14 +45,14 @@ class SQLiteTest {
      */
     @Test
     void testUpdateNode(){
-        INode iNode = metadataService.loadFileSystem();
-        DirectoryNode directoryNode = (DirectoryNode) iNode;
+        Map<String, INode> mp = metadataService.loadFileSystem();
+        DirectoryNode directoryNode = (DirectoryNode) mp.get("default");
         DirectoryNode dir1 = (DirectoryNode) directoryNode.getChildren().get("dir");//childname不带斜杠
         DirectoryNode dir2 = (DirectoryNode) dir1.getChildren().get("subdir1");
         FileNode file = (FileNode) dir2.getChildren().get("test.txt");
         file.setSize(100L);
         file.setMtime(System.currentTimeMillis());//是否应该放在update中？
-        boolean b = metadataService.updateNode(file);
+        boolean b = metadataService.updateNode("default",file);
         assertTrue(b);
     }
     @Test
@@ -65,7 +67,7 @@ class SQLiteTest {
 
     @Test
     void testDeleteNode(){
-        boolean b = metadataService.deleteNode("/test");
+        boolean b = metadataService.deleteNode("default","/dir");
         assertTrue(b);
     }
 
