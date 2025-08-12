@@ -61,7 +61,7 @@ class SQLiteTest {
         list.add(new ReplicaData("0","10.0.0.1:8080","/dir/subdir1/test.txt"));//ds-node是ip+端口号吧
         list.add(new ReplicaData("1","10.0.0.2:8081","/dir/subdir1/test.txt"));
         list.add(new ReplicaData("2","10.0.0.3:8082","/dir/subdir1/test.txt"));
-        boolean b = metadataService.saveBlocks("/dir/subdir1/test.txt", list);
+        boolean b = metadataService.saveBlocks("default","/dir/subdir1/test.txt", list);
         assertTrue(b);
     }
 

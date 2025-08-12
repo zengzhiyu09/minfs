@@ -14,6 +14,7 @@ public class Inode {
     private Long size;
     private Long mtime;
     private String fileSystem;
+    private String fileUUID;
 
     public void setType(FileType type){
         this.type = type.getCode();

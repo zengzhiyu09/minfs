@@ -10,5 +10,6 @@ public class Block {
     private String blockId;
     private String filePath;
     private String dsNode;
+    private String fileSystem;
 }
 

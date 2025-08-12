@@ -1,6 +1,8 @@
 package com.ksyun.campus.metaserver.controller;
 
 import com.ksyun.campus.metaserver.domain.ClusterInfo;
+import com.ksyun.campus.metaserver.domain.FileType;
+import com.ksyun.campus.metaserver.domain.ReplicaData;
 import com.ksyun.campus.metaserver.domain.StatInfo;
 import com.ksyun.campus.metaserver.services.MetaService;
 import lombok.extern.slf4j.Slf4j;
@@ -26,10 +28,13 @@ public class MetaController {
             return new ResponseEntity(HttpStatus.NOT_FOUND);
         }
         StatInfo status = metaService.getStatus(fileSystemName, path);
-        if(status == null) return new ResponseEntity(HttpStatus.NOT_FOUND);
+        if(status == null){
+            log.warn("传入的路径 {} 不存在。", path);
+            return new ResponseEntity(HttpStatus.NOT_FOUND);
+        }
         return new ResponseEntity(status,HttpStatus.OK);
     }
-    @GetMapping("/getClusterInfo")
+    @GetMapping("getClusterInfo")
     public ResponseEntity<ClusterInfo>getClusterInfo() throws Exception {
         return new ResponseEntity(metaService.getClusterInfo(),HttpStatus.OK);
     }
@@ -99,30 +104,76 @@ public class MetaController {
         }
         return new ResponseEntity(HttpStatus.OK);
     }
+    /**
+     * 为文件写入分配一个新的数据块，并返回该块的三副本存储位置。
+     * 这个接口是客户端 FSOutputStream 的核心，在每次刷写数据块时调用。
+     * @param fileSystemName 命名空间
+     * @param path           正在写入的文件的路径
+     * @return 成功则返回一个包含3个 ReplicaData 对象的列表 (200 OK)，失败则返回 500 Internal Server Error
+     */
+    @RequestMapping("addblock") // 新增/重命名接口以匹配客户端逻辑
+    public ResponseEntity<List<ReplicaData>> addBlock(@RequestHeader String fileSystemName, @RequestParam String path) {
+        List<ReplicaData> newBlockReplicas;
+        try {
+            newBlockReplicas = metaService.addBlock(fileSystemName, path);
+        } catch (Exception e) {
+            log.warn("分配文件块失败：{}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+        }
+        if (newBlockReplicas != null && !newBlockReplicas.isEmpty()) {
+            return ResponseEntity.ok(newBlockReplicas);
+        } else {
+            // 分配失败可能是因为没有足够的可用DataServer
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+        }
+    }
+
 
     /**
      * 保存文件写入成功后的元数据信息，包括文件path、size、三副本信息等
-    // * @param fileSystemName
-    // * @param path
-     //* @param offset
-    // * @param length
-     * @return
+     * 当客户端完成文件写入并关闭流时，调用此接口。metaServer更新元数据的文件大小和修改时间
+     * @param fileSystemName 命名空间
+     * @param path 文件路径
+     * @param size 文件大小（由客户端统计并上报)
+     * @return 成功返回200 OK
      */
     @RequestMapping(value = "write")
-    public ResponseEntity commitWrite() throws Exception {
+    public ResponseEntity commitWrite(@RequestHeader String fileSystemName,
+                                      @RequestParam String path,
+                                      @RequestParam long size)  {
+        if (path == null || path.equals("/") || !path.startsWith("/")){
+            log.warn("传入的路径 {} 不合法。", path);
+            return new ResponseEntity(HttpStatus.NOT_FOUND);
+        }
 
-        return new ResponseEntity(metaService.pickThreeDataServers(),HttpStatus.OK);
+        try {
+            metaService.commitWrite(fileSystemName, path, size);
+        } catch (Exception e) {
+            log.warn("保存文件写入成功后的元数据信息失败：{}", e.getMessage());
+            e.printStackTrace();
+            return new ResponseEntity(HttpStatus.NOT_FOUND);
+        }
+        return new ResponseEntity(HttpStatus.OK);
     }
 
     /**
-     * 根据文件path查询三副本的位置，返回客户端具体ds、文件分块信息
-     * @param fileSystemName
-     * @param path
-     * @return
+     * 根据文件path查询三副本的位置，返回客户端具体ds、文件分块信息，对应客户端open方法
+     * @param fileSystemName 命名空间
+     * @param path 文件路径
+     * @return 成功则返回完整的 StatInfo (200 OK)，如果路径不是文件或不存在则返回 404
      */
     @RequestMapping("open")
-    public ResponseEntity open(@RequestHeader String fileSystemName,@RequestParam String path){
-        return new ResponseEntity(HttpStatus.OK);
+    public ResponseEntity<StatInfo> open(@RequestHeader String fileSystemName,@RequestParam String path){
+        if (path == null || path.equals("/") || !path.startsWith("/")){
+            log.warn("传入的路径 {} 不合法。", path);
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+        }
+        StatInfo statInfo = metaService.getStatus(fileSystemName, path);
+        if (statInfo != null && statInfo.getType() == FileType.File) {
+            return ResponseEntity.ok(statInfo);
+        } else {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+        }
     }
 
     /**

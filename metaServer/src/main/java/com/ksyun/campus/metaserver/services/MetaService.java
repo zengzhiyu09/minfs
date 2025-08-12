@@ -10,7 +10,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
 import javax.annotation.PostConstruct;
-import java.io.File;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -35,7 +34,7 @@ public class MetaService {
      * 服务初始化，由Spring在Bean创建后调用。
      */
     @PostConstruct
-    public void init() throws Exception {
+    public void init() {
         // 尝试从 SQLite 数据库加载元数据以恢复状态
         Map<String, INode> loadedRoot = metadataService.loadFileSystem();
         fileSystemRoots.putAll(loadedRoot);
@@ -176,6 +175,7 @@ public class MetaService {
             log.info("已创建新的命名空间: {}", fileSystemName);
         }
     }
+
     //---核心功能 对应controller的操作
     public StatInfo getStatus(String fileSystemName, String path) {
         INode node = findNode(fileSystemName, path);
@@ -267,37 +267,115 @@ public class MetaService {
     }
 
     public ClusterInfo getClusterInfo() throws Exception {
-List<String>dataServers = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
-List<DataServerMsg>dataServerMsgList=new ArrayList<>();
-for(String dataServer:dataServers){
+    List<String>dataServers = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
+    List<DataServerMsg>dataServerMsgList=new ArrayList<>();
+    for(String dataServer:dataServers){
 
-    byte[] bytes=client.getData().forPath(DATA_SERVER_REGISTRY_PATH+"/"+dataServer);
-    DataServerMsg dataServerMsg=objectMapper.readValue(bytes,DataServerMsg.class);
-    String []ip=dataServer.split(":");
-    dataServerMsg.setHost(ip[0]);
-    dataServerMsg.setPort(Integer.parseInt(ip[1]));
-    dataServerMsgList.add(dataServerMsg);
-}
-List<String>slaveServers = client.getChildren().forPath(META_SERVER_REGISTRY_PATH);
-List<String>masterMetaServer=client.getChildren().forPath(META_SERVER_REGISTRY_PATH+"/master");
-String master=masterMetaServer.get(0);
-String masterAddress[]=master.split(":");
-MetaServerMsg masterMetaServerMsg = new MetaServerMsg();
-masterMetaServerMsg.setHost(masterAddress[0]);
-masterMetaServerMsg.setPort(Integer.parseInt(masterAddress[1]));
-List<MetaServerMsg>metaServerMsgList=slaveServers.stream().filter(server -> !server.equals(master)).
-        filter(server -> !server.equals("master")).map(s -> {
-            MetaServerMsg metaServerMsg = new MetaServerMsg();
-            String ip[]=s.split(":");
-            metaServerMsg.setHost(ip[0]);
-            metaServerMsg.setPort(Integer.parseInt(ip[1]));
-            return metaServerMsg;
-        }).collect(Collectors.toList());
+        byte[] bytes=client.getData().forPath(DATA_SERVER_REGISTRY_PATH+"/"+dataServer);
+        DataServerMsg dataServerMsg=objectMapper.readValue(bytes,DataServerMsg.class);
+        String []ip=dataServer.split(":");
+        dataServerMsg.setHost(ip[0]);
+        dataServerMsg.setPort(Integer.parseInt(ip[1]));
+        dataServerMsgList.add(dataServerMsg);
+    }
+    List<String>slaveServers = client.getChildren().forPath(META_SERVER_REGISTRY_PATH);
+    List<String>masterMetaServer=client.getChildren().forPath(META_SERVER_REGISTRY_PATH+"/master");
+    String master=masterMetaServer.get(0);
+    String masterAddress[]=master.split(":");
+    MetaServerMsg masterMetaServerMsg = new MetaServerMsg();
+    masterMetaServerMsg.setHost(masterAddress[0]);
+    masterMetaServerMsg.setPort(Integer.parseInt(masterAddress[1]));
+    List<MetaServerMsg>metaServerMsgList=slaveServers.stream().filter(server -> !server.equals(master)).
+            filter(server -> !server.equals("master")).map(s -> {
+                MetaServerMsg metaServerMsg = new MetaServerMsg();
+                String ip[]=s.split(":");
+                metaServerMsg.setHost(ip[0]);
+                metaServerMsg.setPort(Integer.parseInt(ip[1]));
+                return metaServerMsg;
+            }).collect(Collectors.toList());
 
-ClusterInfo clusterInfo = new ClusterInfo();
-clusterInfo.setDataServer(dataServerMsgList);
-clusterInfo.setSlaveMetaServer(metaServerMsgList);
-clusterInfo.setMasterMetaServer(masterMetaServerMsg);
-return clusterInfo;
+    ClusterInfo clusterInfo = new ClusterInfo();
+    clusterInfo.setDataServer(dataServerMsgList);
+    clusterInfo.setSlaveMetaServer(metaServerMsgList);
+    clusterInfo.setMasterMetaServer(masterMetaServerMsg);
+    return clusterInfo;
+    }
+    public List<ReplicaData> addBlock(String fileSystem, String path) throws Exception {
+        INode node = findNode(fileSystem, path);
+        if (!(node instanceof FileNode)) {
+            log.error("addBlock失败：路径 {} 不是一个文件。", path);
+            throw new IllegalArgumentException("addBlock失败：路径 " + path + " 不是一个文件。");
+        }
+        FileNode fileNode = (FileNode) node;
+        List<String> selectedDS = pickThreeDataServers();
+        if (selectedDS == null) {
+            log.error("addBlock失败：没有可用的dataServer");
+            throw new RuntimeException("addBlock失败：没有可用的dataServer");
+        }
+
+        // 生成基于文件UUID和序列号的blockId 对于同一个文件UUID相同
+        String fileUUID = getFileUUID(fileSystem, path);
+        //获取当前文件以及拥有的副本总数，每个块有3个副本（除以3）,序号从1开始（加1）
+        int blockSequence = fileNode.getReplicaData().size() / 3 + 1; // 每个块有3个副本
+        String blockId = String.format("%s-%05d", fileUUID, blockSequence);//格式：f47ac10b-58cc-4372-a567-0e02b2c3d479-00001
+
+        //添加3个副本节点的信息
+        List<ReplicaData> newReplicas = new ArrayList<>();
+        for (String dsAddress : selectedDS) {
+            ReplicaData replica = new ReplicaData();
+            replica.id = blockId;
+            replica.dsNode = dsAddress;
+            replica.path = "/data/" + blockId;//？好像没什么用
+            newReplicas.add(replica);
+        }
+        if (!metadataService.saveBlocks(fileSystem, path, newReplicas)) {
+            log.error("addBlock失败：为文件 {} 分配新块时，持久化失败！", path);
+            throw new RuntimeException("addBlock失败：为文件分配新块时，持久化失败！");
+        }
+        fileNode.getReplicaData().addAll(newReplicas);
+        fileNode.setMtime(System.currentTimeMillis());
+        fileNode.setFileUUID(fileUUID);
+
+        // 持久化文件mtime的更新
+        if (!metadataService.updateNode(fileSystem,fileNode)) {
+            log.error("持久化文件 {} 更新失败！元数据可能不一致。", path);
+        }
+
+        log.info("为文件 {} 分配了新块 {} 并已持久化，副本位置: {}", path, blockId, selectedDS);
+        return newReplicas;
+    }
+
+    // 辅助方法：获取文件的唯一UUID，如果不存在则创建
+    private String getFileUUID(String fileSystem, String path) {
+        INode node = findNode(fileSystem, path);
+        if (!(node instanceof FileNode)) {
+            throw new IllegalArgumentException("路径不是文件: " + path);
+        }
+
+        FileNode fileNode = (FileNode) node;
+        if (fileNode.getFileUUID() == null || fileNode.getFileUUID().isEmpty()) {
+            // 为文件生成唯一UUID
+            String fileUUID = UUID.randomUUID().toString();
+            fileNode.setFileUUID(fileUUID);
+        }
+        return fileNode.getFileUUID();
+    }
+
+    public void commitWrite(String fileSystem, String path, long size) {
+        INode node = findNode(fileSystem, path);
+        if (!(node instanceof FileNode)) {
+            log.error("commitWrite 失败：路径 {} 不是一个文件。", path);
+            throw new IllegalArgumentException("commitWrite 失败：路径 " + path + " 不是一个文件。");
+        }
+        FileNode fileNode = (FileNode) node;
+        fileNode.setSize(size);
+        fileNode.setMtime(System.currentTimeMillis());
+
+        if (metadataService.updateNode(fileSystem,fileNode)) {
+            log.info("成功关闭文件 {} 并持久化最终大小: {}", path, size);
+        } else {
+            log.error("commitWrite：持久化文件 {} 失败！", path);
+            throw new RuntimeException("commitWrite：持久化文件 " + path + "失败！");
+        }
     }
 }

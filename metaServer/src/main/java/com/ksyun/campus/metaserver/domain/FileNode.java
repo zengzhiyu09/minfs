@@ -28,6 +28,8 @@ public class FileNode implements INode {
      */
     private long mtime;
 
+    private String fileUUID;
+
     /**
      * 存储该文件所有数据块的所有副本信息。
      * 这是一个扁平化的列表，根据客户端SDK的需要进行设计。
@@ -84,5 +86,13 @@ public class FileNode implements INode {
 
     public List<ReplicaData> getReplicaData() {
         return replicaData;
+    }
+
+    public String getFileUUID() {
+        return fileUUID;
+    }
+
+    public void setFileUUID(String fileUUID) {
+        this.fileUUID = fileUUID;
     }
 }

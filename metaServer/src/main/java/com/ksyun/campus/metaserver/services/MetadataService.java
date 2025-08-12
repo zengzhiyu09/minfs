@@ -85,6 +85,7 @@ public class MetadataService {
                         FileNode fileNode = new FileNode(path);
                         fileNode.setSize(inode.getSize() != null ? inode.getSize() : 0L);
                         fileNode.setMtime(inode.getMtime() != null ? inode.getMtime() : 0L);
+                        fileNode.setFileUUID(inode.getFileUUID());
                         childNode = fileNode;
                     } else {
                         childNode = new DirectoryNode(path);
@@ -95,7 +96,7 @@ public class MetadataService {
                 }
 
                 // 2. 再从 blocks 表加载所有数据块副本信息
-                List<Block> blocks = blockMapper.findAll();
+                List<Block> blocks = blockMapper.findAll(fileSystemName);
                 for (Block block : blocks) {
                     String filePath = block.getFilePath();
                     FileNode fileNode = (FileNode) pathMap.get(filePath);
@@ -156,7 +157,7 @@ public class MetadataService {
      * @return 操作成功返回 true，否则返回 false
      */
     @Transactional
-    public synchronized boolean saveBlocks(String filePath, List<ReplicaData> replicas) {
+    public synchronized boolean saveBlocks(String fileSystemName,String filePath, List<ReplicaData> replicas) {
         try {
             List<Block> blocks = new ArrayList<>();
             for (ReplicaData replica : replicas) {
@@ -164,6 +165,7 @@ public class MetadataService {
                 block.setBlockId(replica.id);
                 block.setFilePath(filePath);
                 block.setDsNode(replica.dsNode);
+                block.setFileSystem(fileSystemName);
                 blocks.add(block);
             }
 
@@ -185,7 +187,7 @@ public class MetadataService {
             String pathPattern = path + "/%";
 
             // 删除块信息
-            blockMapper.deleteByFilePath(path, pathPattern);
+            blockMapper.deleteByFilePath(path, pathPattern,fileSystemName);
 
             // 删除 inode 信息
             inodeMapper.deleteByPath(path, pathPattern,fileSystemName);
@@ -207,7 +209,8 @@ public class MetadataService {
             Inode inode = new Inode();
             inode.setPath(node.getPath());
             inode.setSize(node.getSize());
-            inode.setMtime(System.currentTimeMillis());//修改时间
+            inode.setMtime(node.getMtime());//修改时间
+            inode.setFileUUID(node.getFileUUID());
             inode.setFileSystem(fileSystemName);
             int result = inodeMapper.update(inode);
 
