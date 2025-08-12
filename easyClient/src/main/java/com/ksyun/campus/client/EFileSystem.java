@@ -15,10 +15,7 @@ import java.util.List;
 @Slf4j
 public class EFileSystem extends FileSystem implements AutoCloseable {
 
-    // 默认的、写死的 ZooKeeper 地址
-    private static final String DEFAULT_ZK_ADDRESS = "127.0.0.1:2181";
 
-    private final ZkUtil zkUtil;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     /**
@@ -32,35 +29,22 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
      * 带 fileSystemName 的构造函数。
      */
     public EFileSystem(String fileSystemName) {
-        this(fileSystemName, DEFAULT_ZK_ADDRESS);
+        this.defaultFileSystemName=fileSystemName;
     }
 
-    /**
-     * 私有的“全能”构造函数，完成所有初始化。
-     */
-    private EFileSystem(String fileSystemName, String zkAddress) {
-        this.defaultFileSystemName = fileSystemName;
-        log.info("【EFileSystem】初始化，文件系统名: '{}', ZK地址: '{}'", this.defaultFileSystemName, zkAddress);
-        this.zkUtil = new ZkUtil(zkAddress);
-        this.zkUtil.init();
-    }
+
 
     /**
      * 内部辅助方法，用于获取主 MetaServer 的完整 URL。
      * @return URL字符串，或在失败时返回null
      */
-    private String getMetaServerUrl() {
-        String address = this.zkUtil.getMasterServerAddress();
-        if (address == null || address.isEmpty()) {
-            log.error("【EFileSystem】无法获取主 MetaServer 地址，请检查 ZK 和 MetaServer 服务状态。");
-            return null;
-        }
-        // 假设 ZK 中存储的是 "ip:port" 格式，我们为其加上 "http://" 协议头
-        return "http://" + address;
+    private String getMetaServerUrl() throws Exception {
+
+        return "http://" + ZkUtil.getMaster();
     }
 
 
-    public FSInputStream open(String path) {
+    public FSInputStream open(String path) throws Exception {
         log.info("正在尝试打开文件: {}", path);
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) {
@@ -91,7 +75,7 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
     }
 
 
-    public FSOutputStream create(String path) {
+    public FSOutputStream create(String path) throws Exception {
         log.info("正在尝试创建文件: {}", path);
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) {
@@ -114,7 +98,7 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
     }
 
 
-    public boolean mkdir(String path) {
+    public boolean mkdir(String path) throws Exception {
         log.info("正在尝试创建目录: {}", path);
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) return false;
@@ -127,7 +111,7 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
     }
 
 
-    public boolean delete(String path) {
+    public boolean delete(String path) throws Exception {
         log.info("正在尝试删除路径: {}", path);
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) return false;
@@ -140,7 +124,7 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
     }
 
 
-    public StatInfo getFileStats(String path) {
+    public StatInfo getFileStats(String path) throws Exception {
         log.info("正在获取路径状态: {}", path);
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) return null;
@@ -158,7 +142,7 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
     }
 
 
-    public List<StatInfo> listFileStats(String path) {
+    public List<StatInfo> listFileStats(String path) throws Exception {
         log.info("正在列出目录内容: {}", path);
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) return Collections.emptyList();
@@ -176,12 +160,12 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
     }
 
 
-    public ClusterInfo getClusterInfo() {
+    public ClusterInfo getClusterInfo() throws Exception {
         log.info("正在获取集群信息...");
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) return null;
 
-        String url = metaServerUrl + "/getclusterinfo";
+        String url = metaServerUrl + "/getClusterInfo";
         String responseJson = HttpClientUtil.doGet(url);
         if (responseJson == null) return null;
 
@@ -200,10 +184,12 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
 
     public void close() {
         log.info("【EFileSystem】正在关闭，将销毁 ZkUtil 并关闭 HttpClient...");
-        if (this.zkUtil != null) {
-            this.zkUtil.destroy();
-        }
-        // 关闭共享的 HttpClient 实例
+
         HttpClientUtil.shutdown();
+    }
+
+    public static void main(String[] args) throws Exception {
+        EFileSystem eFileSystem = new EFileSystem();
+        System.out.println(eFileSystem.getClusterInfo());
     }
 }

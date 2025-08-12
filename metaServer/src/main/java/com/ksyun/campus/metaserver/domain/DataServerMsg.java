@@ -9,6 +9,8 @@ import lombok.Data;
  */
 @Data
 public class DataServerMsg {
+    private String zone;
+    private String rack;
     /**
      * DataServer 的主机名或IP地址。
      */

@@ -2,13 +2,10 @@ package com.ksyun.campus.metaserver.services;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.ksyun.campus.metaserver.domain.DataServerMsg;
-import com.ksyun.campus.metaserver.domain.DirectoryNode;
-import com.ksyun.campus.metaserver.domain.INode;
+import com.ksyun.campus.metaserver.domain.*;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.curator.framework.CuratorFramework;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
@@ -24,11 +21,10 @@ public class MetaService {
 
     @Autowired
     private CuratorFramework client;
-    // 注入数据存储根目录，用于计算初始容量
-    @Value("${file.storage.root-path:/data/minfs/dataserver}")
-    private String rootPath;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static final String DATA_SERVER_REGISTRY_PATH = "/minfs/dataservers";
+    private static final String META_SERVER_REGISTRY_PATH="/minfs/metaServers";
     private final RestTemplate restTemplate = new RestTemplate();
     // 优化：使用单例Random避免频繁创建实例
     private static final Random RANDOM = new Random();
@@ -41,24 +37,20 @@ public class MetaService {
     @PostConstruct
     public void init() throws Exception {
         // 尝试从 SQLite 数据库加载元数据以恢复状态
-        INode loadedRoot = metadataService.loadFileSystem();
+        Map<String, INode> loadedRoot = metadataService.loadFileSystem();
+        fileSystemRoots.putAll(loadedRoot);
+        log.info("【MetaService】已从持久化存储中恢复元数据。");
 
-        if (loadedRoot != null) {
-            fileSystemRoots.put("default", loadedRoot);//todo：命名空间隔离
-            log.info("【MetaService】已从持久化存储中恢复元数据。");
-        } else {
-            // 如果加载失败或数据库为空，创建一个新的文件系统，并持久化根目录
-            DirectoryNode root = new DirectoryNode("/");
-            fileSystemRoots.put("default", root);
-            log.info("【MetaService】已初始化新的空元数据。");
-            metadataService.saveINode(root);
-        }
 
-        // 启动对DataServer节点的监听
+        //todo： 启动对DataServer节点的监听
         //watchDataServers();
     }
-    //todo:文件操作
 
+    /**
+     * 按容量加权选择三个节点做副本存储
+     * @return 选择的三个节点 格式ip:port
+     * @throws Exception zk的异常或objectMapper解析异常
+     */
     public List<String> pickThreeDataServers() throws Exception {
         List<DataServerMsg> allServers = new ArrayList<>();
         List<String> childNodes = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
@@ -135,17 +127,177 @@ public class MetaService {
 
         return selected;
     }
-    public void mkdir(String fileSystemName,String path) throws Exception {
-
+    private DirectoryNode getParentNode(String fileSystem, String path){
+        String parentPath = path.substring(0, path.lastIndexOf('/'));
+        if(parentPath.isEmpty()) parentPath = "/";
+        INode parentNode = findNode(fileSystem, parentPath);
+        if(parentNode instanceof DirectoryNode){
+            return (DirectoryNode) parentNode;
+        }
+        log.warn("操作失败：路径 {} 的父目录 {} 不存在或不是目录。", path, parentPath);
+        throw new IllegalArgumentException("操作失败：路径 " + path + " 的父目录不存在或不是目录。");
     }
-    public void createFile(String fileSystemName, String filePath) throws Exception {
-
+    private String getChildName(String path){
+        return path.substring(path.lastIndexOf('/') + 1);
     }
-    public void delete(String fileSystemName, String path) throws Exception {
+    private INode findNode(String fileSystemName, String path) {
+        INode root = fileSystemRoots.get(fileSystemName);
+        if (root == null || path == null) return null;
+        if (path.equals("/")) return root;
+        String[] parts = path.split("/");
+        INode current = root;
+        for (int i = 1; i < parts.length; i++) {
+            String name = parts[i];
+            if (name.isEmpty()) continue;
+            if (!(current instanceof DirectoryNode)) return null;
+            current = ((DirectoryNode) current).getChildren().get(name);//父目录换到子目录
+            if (current == null) return null;
+        }
+        return current;
+    }
+    /**
+     * 确保命名空间存在，如果不存在则创建
+     * @param fileSystemName 命名空间名称
+     */
+    private void ensureFileSystemExists(String fileSystemName) {
+        // 检查内存中是否存在该命名空间
+        if (!fileSystemRoots.containsKey(fileSystemName)) {
+            // 检查数据库中是否存在该命名空间
+            if (!metadataService.existsFileSystem(fileSystemName)) {
+                // 创建新的命名空间
+                if (!metadataService.createFileSystem(fileSystemName)) {
+                    throw new RuntimeException("创建命名空间失败: " + fileSystemName);
+                }
+            }
 
+            // 在内存中创建该命名空间的根目录
+            DirectoryNode root = new DirectoryNode("/");
+            fileSystemRoots.put(fileSystemName, root);
+            log.info("已创建新的命名空间: {}", fileSystemName);
+        }
+    }
+    //---核心功能 对应controller的操作
+    public StatInfo getStatus(String fileSystemName, String path) {
+        INode node = findNode(fileSystemName, path);
+        if (node instanceof FileNode) return ((FileNode) node).toStatInfo();
+        if (node instanceof DirectoryNode) return ((DirectoryNode) node).toStatInfo();
+        return null;
+    }
+    public void createFile(String fileSystemName, String path) {
+        // 检查命名空间是否存在，不存在则创建
+        ensureFileSystemExists(fileSystemName);
+        FileNode newNode = new FileNode(path);
 
+        DirectoryNode parent = getParentNode(fileSystemName, path);
+        String childName = getChildName(path);
+        if (parent.getChildren().containsKey(childName)){
+            throw new IllegalArgumentException("操作失败：路径 "+path+" 的父目录 "+parent.getPath()+" 已存在同名文件。");
+        }
+        // 先持久化，成功后再更新内存，保证一致性
+        if (!metadataService.saveINode(fileSystemName,newNode)) throw new RuntimeException("操作失败：持久化文件失败。");
+        parent.getChildren().put(childName, newNode);
+        log.info("成功创建文件并持久化: {}", path);
+    }
+    //todo: 写入文件递归更改大小
+
+    //创建文件夹（和createFile实现基本一样）
+    public void mkdir(String fileSystemName, String path) {
+       // if (!isMaster.get()) return false;
+        // 检查命名空间是否存在，不存在则创建
+        ensureFileSystemExists(fileSystemName);
+        DirectoryNode newNode = new DirectoryNode(path);
+        DirectoryNode parent = getParentNode(fileSystemName, path);
+        String childName = getChildName(path);
+        if (parent.getChildren().containsKey(childName)){
+            throw new IllegalArgumentException("操作失败：路径 "+path+" 的父目录 "+parent.getPath()+" 已存在同名文件。");
+        }
+        if (!metadataService.saveINode(fileSystemName,newNode)) throw new RuntimeException("操作失败：持久化文件失败。");
+        parent.getChildren().put(childName, newNode);
+        log.info("成功创建目录并持久化: {}", path);
+    }
+    public void delete(String fileSystemName, String path) {
+        //删除文件
+        DirectoryNode parent = getParentNode(fileSystemName, path);
+        String childName = getChildName(path);
+        INode nodeToRemove = parent.getChildren().get(childName);
+        if (nodeToRemove == null) {
+            log.warn("删除失败：路径 {} 不存在。", path);
+            throw new IllegalArgumentException("删除失败：路径 " + path + " 不存在");
+        }
+
+        //删除文件夹 递归调用
+        while (nodeToRemove instanceof DirectoryNode && !((DirectoryNode) nodeToRemove).getChildren().isEmpty()) {
+            for(String child : ((DirectoryNode) nodeToRemove).getChildren().keySet()){
+                dfsDelete(fileSystemName, path , child);
+            }
+        }
+        //元数据实现批量删除inode信息和block信息？
+        if (!metadataService.deleteNode(fileSystemName,path)) throw new RuntimeException("数据库删除文件失败");
+        parent.getChildren().remove(childName);
+
+        log.info("成功删除路径并持久化: {}", path);
     }
 
+    private void dfsDelete(String fileSystemName, String parentDir,String childName) {
+        DirectoryNode parent = (DirectoryNode) findNode(fileSystemName, parentDir);
+        if(parent == null) throw new IllegalArgumentException("删除失败：路径 " + parentDir + " 不存在");
+        INode nodeToRemove = parent.getChildren().get(childName);
+        if (nodeToRemove == null) {
+            log.warn("删除失败：路径 {} 不存在。", parentDir+"/"+childName);
+            throw new IllegalArgumentException("删除失败：路径 " + parentDir+"/"+childName + " 不存在");
+        }
+        if(nodeToRemove instanceof DirectoryNode){
+            Map<String, INode> children = ((DirectoryNode) nodeToRemove).getChildren();
+            if(!children.isEmpty()) {
+                for (String child : children.keySet()){
+                    dfsDelete(fileSystemName, parentDir + "/" + childName, child);
+                }
+            }
+        }
+        parent.getChildren().remove(childName);
+    }
+    public List<StatInfo> listdir(String fileSystemName, String path) {
+        INode node = findNode(fileSystemName, path);
+        if (node instanceof DirectoryNode) {
+            return ((DirectoryNode) node).getChildren().values().stream()
+                    .map(child -> child instanceof FileNode ? ((FileNode) child).toStatInfo() : ((DirectoryNode) child).toStatInfo())
+                    .collect(Collectors.toList());
+        }
+        return Collections.emptyList();
+    }
 
+    public ClusterInfo getClusterInfo() throws Exception {
+List<String>dataServers = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
+List<DataServerMsg>dataServerMsgList=new ArrayList<>();
+for(String dataServer:dataServers){
 
+    byte[] bytes=client.getData().forPath(DATA_SERVER_REGISTRY_PATH+"/"+dataServer);
+    DataServerMsg dataServerMsg=objectMapper.readValue(bytes,DataServerMsg.class);
+    String []ip=dataServer.split(":");
+    dataServerMsg.setHost(ip[0]);
+    dataServerMsg.setPort(Integer.parseInt(ip[1]));
+    dataServerMsgList.add(dataServerMsg);
+}
+List<String>slaveServers = client.getChildren().forPath(META_SERVER_REGISTRY_PATH);
+List<String>masterMetaServer=client.getChildren().forPath(META_SERVER_REGISTRY_PATH+"/master");
+String master=masterMetaServer.get(0);
+String masterAddress[]=master.split(":");
+MetaServerMsg masterMetaServerMsg = new MetaServerMsg();
+masterMetaServerMsg.setHost(masterAddress[0]);
+masterMetaServerMsg.setPort(Integer.parseInt(masterAddress[1]));
+List<MetaServerMsg>metaServerMsgList=slaveServers.stream().filter(server -> !server.equals(master)).
+        filter(server -> !server.equals("master")).map(s -> {
+            MetaServerMsg metaServerMsg = new MetaServerMsg();
+            String ip[]=s.split(":");
+            metaServerMsg.setHost(ip[0]);
+            metaServerMsg.setPort(Integer.parseInt(ip[1]));
+            return metaServerMsg;
+        }).collect(Collectors.toList());
+
+ClusterInfo clusterInfo = new ClusterInfo();
+clusterInfo.setDataServer(dataServerMsgList);
+clusterInfo.setSlaveMetaServer(metaServerMsgList);
+clusterInfo.setMasterMetaServer(masterMetaServerMsg);
+return clusterInfo;
+    }
 }

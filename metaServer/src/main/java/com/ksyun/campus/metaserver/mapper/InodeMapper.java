@@ -14,15 +14,15 @@ public interface InodeMapper {
     /**
      * 按路径由短到长返回所有 inode
      */
-    @Select("SELECT path, type, size, mtime FROM inodes ORDER BY LENGTH(path)")
-    List<Inode> findAllOrderedByPathLength();
+    @Select("SELECT path, type, size, mtime, file_system FROM inodes WHERE file_system = #{fileSystem} ORDER BY LENGTH(path)")
+    List<Inode> findAllOrderedByPathLength(@Param("fileSystem") String filSystem);
 
-    @Insert("INSERT INTO inodes (path, type, size, mtime) VALUES (#{path}, #{type}, #{size}, #{mtime})")
+    @Insert("INSERT INTO inodes (path, type, size, mtime,file_system) VALUES (#{path}, #{type}, #{size}, #{mtime}, #{fileSystem})")
     int insert(Inode inode);
 
-    @Delete("DELETE FROM inodes WHERE path = #{path} OR path LIKE #{pathPattern}")
-    int deleteByPath(@Param("path") String path, @Param("pathPattern") String pathPattern);
+    @Delete("DELETE FROM inodes WHERE (path = #{path} OR path LIKE #{pathPattern}) AND file_system = #{fileSystem}")
+    int deleteByPath(@Param("path") String path, @Param("pathPattern") String pathPattern, @Param("fileSystem") String fileSystem);
 
-    @Update("UPDATE inodes SET size = #{size}, mtime = #{mtime} WHERE path = #{path}")
+    @Update("UPDATE inodes SET size = #{size}, mtime = #{mtime} WHERE path = #{path} AND file_system = #{fileSystem}")
     int update(Inode inode);
 }
