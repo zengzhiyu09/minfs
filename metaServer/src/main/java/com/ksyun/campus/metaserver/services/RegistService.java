@@ -16,6 +16,7 @@ import org.springframework.stereotype.Component;
 
 import javax.annotation.PreDestroy;
 import java.net.InetAddress;
+import java.util.Collections;
 import java.util.List;
 
 @Slf4j
@@ -91,7 +92,9 @@ private void unLock(){
                     if (!list.isEmpty()) {
                         client.delete().forPath("/minfs/metaServers/master/" + list.get(0));
                     }
-                    String ip = client.getChildren().forPath("/minfs/metaServers").get(0);
+                    List<String>child=client.getChildren().forPath("/minfs/metaServers");
+                    Collections.sort(child);
+                    String ip = child.get(0);
                     try {
                         client.create().withMode(CreateMode.EPHEMERAL).forPath("/minfs/metaServers/master/" + ip);
                     } catch (Exception e) {

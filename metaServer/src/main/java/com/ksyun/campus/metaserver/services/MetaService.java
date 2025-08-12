@@ -8,10 +8,12 @@ import com.ksyun.campus.metaserver.domain.INode;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.curator.framework.CuratorFramework;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
 
 import javax.annotation.PostConstruct;
+import java.io.File;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -22,7 +24,9 @@ public class MetaService {
 
     @Autowired
     private CuratorFramework client;
-
+    // 注入数据存储根目录，用于计算初始容量
+    @Value("${file.storage.root-path:/data/minfs/dataserver}")
+    private String rootPath;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static final String DATA_SERVER_REGISTRY_PATH = "/minfs/dataservers";
     private final RestTemplate restTemplate = new RestTemplate();
@@ -131,4 +135,17 @@ public class MetaService {
 
         return selected;
     }
+    public void mkdir(String fileSystemName,String path) throws Exception {
+
+    }
+    public void createFile(String fileSystemName, String filePath) throws Exception {
+
+    }
+    public void delete(String fileSystemName, String path) throws Exception {
+
+
+    }
+
+
+
 }

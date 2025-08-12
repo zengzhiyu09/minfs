@@ -15,20 +15,23 @@ public class MetaController {
         return new ResponseEntity(HttpStatus.OK);
     }
     @RequestMapping("create")
-    public ResponseEntity createFile(@RequestHeader String fileSystemName, @RequestParam String path){
+    public ResponseEntity createFile(@RequestHeader String fileSystemName, @RequestParam String path) throws Exception {
+        metaService.createFile(fileSystemName,path);
         return new ResponseEntity(HttpStatus.OK);
     }
     @RequestMapping("mkdir")
-    public ResponseEntity mkdir(@RequestHeader String fileSystemName, @RequestParam String path){
-
+    public ResponseEntity mkdir(@RequestHeader String fileSystemName, @RequestParam String path) throws Exception {
+           metaService.mkdir(fileSystemName,path);
         return new ResponseEntity(HttpStatus.OK);
     }
     @RequestMapping("listdir")
-    public ResponseEntity listdir(@RequestHeader String fileSystemName,@RequestParam String path){
+    public ResponseEntity listdir(@RequestHeader String fileSystemName,@RequestParam String path) throws Exception {
+
         return new ResponseEntity(HttpStatus.OK);
     }
     @RequestMapping("delete")
-    public ResponseEntity delete(@RequestHeader String fileSystemName, @RequestParam String path){
+    public ResponseEntity delete(@RequestHeader String fileSystemName, @RequestParam String path) throws Exception {
+        metaService.delete(fileSystemName,path);
         return new ResponseEntity(HttpStatus.OK);
     }
 
