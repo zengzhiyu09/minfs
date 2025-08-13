@@ -44,9 +44,9 @@ public class RegistService implements ApplicationRunner {
     private static final String DATA_SERVER_REGISTRY_PATH = "/minfs/dataservers";
 
     private final ObjectMapper objectMapper = new ObjectMapper();
-private static long totalSize = 0;
-private static int fileCount = 0;
-private static  final long capacity =  1024 * 1024 * 1024L;
+    private static long totalSize = 0;
+    private static int fileCount = 0;
+    private static  final long capacity =  1024 * 1024 * 1024L;
     /**
      * Spring Boot 应用启动后会自动调用此方法。
      * @param args 应用程序启动参数

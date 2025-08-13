@@ -45,7 +45,7 @@ public class DataController {
     /**
      * 写入数据块（流式处理版本），并根据指令将数据转发给下一个副本节点。
      *
-     * @param fileSystemName   文件系统名称（命名空间），从 HTTP Header "X-FileSystem-Name" 获取
+     * @param fileSystemName   文件系统名称（命名空间），从 HTTP Header "fileSystemName" 获取
      * @param blockId          要写入的数据块的唯一ID
      * @param replicaForwardTo (可选) 一个逗号分隔的 "ip:port" 列表，用于数据复制流水线
      * @param request          HttpServletRequest，用于获取请求体中的数据流
@@ -53,7 +53,7 @@ public class DataController {
      */
     @RequestMapping("write")
     public ResponseEntity<String> writeFile(
-            @RequestHeader("X-FileSystem-Name") String fileSystemName,
+            @RequestHeader("fileSystemName") String fileSystemName,
             @RequestParam String blockId,
             @RequestParam(required = false) String replicaForwardTo,
             HttpServletRequest request) {
@@ -142,7 +142,7 @@ public class DataController {
                 nextTarget, blockId, remainingTargets);
 
         Map<String, String> headers = new HashMap<>();
-        headers.put("X-FileSystem-Name", fileSystemName);
+        headers.put("fileSystemName", fileSystemName);
 
         log.info("正在将块 {} 流式转发到下一个节点: {}，命名空间: {}", blockId, nextTarget, fileSystemName);
 
@@ -156,7 +156,7 @@ public class DataController {
      */
     @RequestMapping("read")
     public ResponseEntity<?> readFile(
-            @RequestHeader("X-FileSystem-Name") String fileSystemName,
+            @RequestHeader("fileSystemName") String fileSystemName,
             @RequestParam String blockId) {
         log.info("接收到读取请求 -> 命名空间: {}, 块ID: {}", fileSystemName, blockId);
         InputStream blockStream = dataService.readBlock(fileSystemName, blockId);
@@ -176,19 +176,19 @@ public class DataController {
      */
     @RequestMapping("replicate")
     public ResponseEntity<String> replicateBlock(
-            @RequestHeader("X-FileSystem-Name") String fileSystemName,
+            @RequestHeader("fileSystemName") String fileSystemName,
             @RequestParam String blockId,
             @RequestParam String targetDsNode) {
         log.info("接收到复制指令：将命名空间 {} 的块 {} 复制到 {}", fileSystemName, blockId, targetDsNode);
         try (InputStream blockStream = dataService.readBlock(fileSystemName, blockId)) {
             if (blockStream == null) {
-                // (中文消息优化)
+
                 return new ResponseEntity<>("源数据块未在本节点找到。", HttpStatus.NOT_FOUND);
             }
             String writeUrl = String.format("http://%s/write?blockId=%s", targetDsNode, blockId);
 
             Map<String, String> headers = new HashMap<>();
-            headers.put("X-FileSystem-Name", fileSystemName);
+            headers.put("fileSystemName", fileSystemName);
 
             String response = HttpClientUtil.doPost(writeUrl, headers, blockStream, -1);
 
@@ -196,12 +196,12 @@ public class DataController {
                 log.info("成功将块 {} 复制到 {}", blockId, targetDsNode);
                 return new ResponseEntity<>("OK", HttpStatus.OK);
             } else {
-                // (中文消息优化)
+
                 return new ResponseEntity<>("写入目标节点失败。", HttpStatus.INTERNAL_SERVER_ERROR);
             }
         } catch (IOException e) {
             log.error("复制块 {} 时发生IO异常", blockId, e);
-            // (中文消息优化)
+
             return new ResponseEntity<>("复制过程中发生IO错误。", HttpStatus.INTERNAL_SERVER_ERROR);
         }
     }

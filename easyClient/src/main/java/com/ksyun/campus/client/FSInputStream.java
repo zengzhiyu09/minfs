@@ -15,12 +15,10 @@ import java.util.stream.Collectors;
  * 这个类的核心作用是将底层分散在多个DataServer上的、带有多副本的数据块，
  * 对上层用户抽象成一个单一的、连续的、可靠的字节输入流。
  * 用户可以像读取本地文件一样，从这个流中顺序读取整个文件的内容。
- * 数据的源头: 远程的分布式文件系统（具体来说是 dataServer 上的数据块）。
- * 数据的流动: 数据从远程的 dataServer，通过网络，流入到 FSInputStream 对象中。
- * 数据的目的地: 你的应用程序（用户代码）。
  */
 @Slf4j
 public class FSInputStream extends InputStream {
+
 
     /**
      * 文件的元数据，在构造时由 EFileSystem 传入。
@@ -62,23 +60,27 @@ public class FSInputStream extends InputStream {
      * 我们必须持有它，因为关闭这个响应对象是释放HTTP连接回连接池的正确方式。
      */
     private CloseableHttpResponse currentResponse = null;
-
+    private final String fileSystemName;
     /**
      * 标记整个FSInputStream是否已被用户关闭。
      */
     private boolean closed = false;
-
+    private Map<String, String> createApiHeaders() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("fileSystemName", this.fileSystemName);
+        return headers;
+    }
     /**
      * 构造函数，由 EFileSystem.open() 方法调用。
      * @param statInfo 包含文件所有元数据（特别是扁平化的副本列表）的对象
      */
-    public FSInputStream(StatInfo statInfo) {
+    public FSInputStream(StatInfo statInfo,String fileSystemName) {
         if (statInfo == null) {
             throw new IllegalArgumentException("文件元数据 StatInfo 不能为空。");
         }
         this.fileStat = statInfo;
-
-        List<ReplicaData> flatReplicaList = statInfo.replicaData;
+        this.fileSystemName = fileSystemName;
+        List<ReplicaData> flatReplicaList = statInfo.getReplicaData();
         if (flatReplicaList == null || flatReplicaList.isEmpty()) {
             // 如果文件是空的或没有数据块，初始化为空集合
             this.blockToReplicasMap = Collections.emptyMap();
@@ -87,7 +89,7 @@ public class FSInputStream extends InputStream {
             // 核心预处理逻辑：
             // 1. 使用 Java Stream API 的 groupingBy 对扁平列表进行分组
             this.blockToReplicasMap = flatReplicaList.stream()
-                    .collect(Collectors.groupingBy(replica -> replica.id));
+                    .collect(Collectors.groupingBy(ReplicaData::getId));
 
             // 2. 提取所有唯一的块ID
             this.orderedBlockIds = new ArrayList<>(this.blockToReplicasMap.keySet());
@@ -95,7 +97,7 @@ public class FSInputStream extends InputStream {
             //    这要求MetaServer生成的块ID是可按字典序排序的（例如 "file-part-000", "file-part-001"）。
             Collections.sort(this.orderedBlockIds);
         }
-        log.info("【FSInputStream】已为文件 '{}' 创建输入流，共 {} 个唯一数据块。", statInfo.path, this.orderedBlockIds.size());
+        log.info("【FSInputStream】已为文件 '{}' 创建输入流，共 {} 个唯一数据块。", statInfo.getPath(), this.orderedBlockIds.size());
     }
 
     /**
@@ -135,7 +137,9 @@ public class FSInputStream extends InputStream {
     public int read(byte[] b, int off, int len) throws IOException {
         ensureOpen();
         // 参数校验
-        if ((off < 0) || (off > b.length) || (len < 0) || ((off + len) > b.length) || ((off + len) < 0)) {
+        if (b == null) {
+            throw new NullPointerException();
+        } else if (off < 0 || len < 0 || len > b.length - off) {
             throw new IndexOutOfBoundsException();
         } else if (len == 0) {
             return 0;
@@ -186,10 +190,12 @@ public class FSInputStream extends InputStream {
         // 遍历这个块的所有副本位置，尝试从其中一个下载数据。
         Collections.shuffle(locations); // (可选) 随机化副本顺序以实现读负载均衡
         for (ReplicaData replica : locations) {
-            String readUrl = String.format("http://%s/read?blockId=%s", replica.dsNode, replica.id);
-            log.info("【FSInputStream】正在尝试打开新块的流 -> 块ID: {}, 从: {}", currentBlockId, replica.dsNode);
+            String readUrl = String.format("http://%s/read?blockId=%s", replica.getDsNode(), replica.getId());
+            log.info("【FSInputStream】正在尝试打开新块的流 -> 块ID: {}, 从: {}", currentBlockId, replica.getDsNode());
 
-            CloseableHttpResponse response = HttpClientUtil.doGetForStream(readUrl);
+            // 调用 HttpClientUtil 的流式GET方法，不传递任何额外的header
+            CloseableHttpResponse response = HttpClientUtil.doGetForStream(readUrl,createApiHeaders());
+
             if (response != null) {
                 // 成功获取到响应流
                 this.currentResponse = response; // 保存Response对象，以便后续关闭
@@ -198,7 +204,7 @@ public class FSInputStream extends InputStream {
                 return true; // 成功，退出循环并返回
             } else {
                 // 如果 response 为 null，说明 HttpClientUtil 请求失败
-                log.warn("【FSInputStream】从副本 {} 读取块 {} 失败，正在尝试下一个副本...", replica.dsNode, currentBlockId);
+                log.warn("【FSInputStream】从副本 {} 读取块 {} 失败，正在尝试下一个副本...", replica.getDsNode(), currentBlockId);
             }
         }
 
@@ -239,7 +245,7 @@ public class FSInputStream extends InputStream {
         } finally {
             closed = true;
             super.close();
-            log.info("【FSInputStream】文件 '{}' 的输入流已关闭。", fileStat.path);
+            log.info("【FSInputStream】文件 '{}' 的输入流已关闭。", fileStat.getPath());
         }
     }
 
@@ -250,5 +256,13 @@ public class FSInputStream extends InputStream {
         if (closed) {
             throw new IOException("输入流已被关闭 (Stream closed)");
         }
+    }
+
+    /**
+     * 返回文件的元数据信息。
+     * @return StatInfo 对象
+     */
+    public StatInfo getStatInfo() {
+        return this.fileStat;
     }
 }

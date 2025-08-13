@@ -198,11 +198,9 @@ public class MetaService {
         parent.getChildren().put(childName, newNode);
         log.info("成功创建文件并持久化: {}", path);
     }
-    //todo: 写入文件递归更改大小
 
     //创建文件夹（和createFile实现基本一样）
     public void mkdir(String fileSystemName, String path) {
-       // if (!isMaster.get()) return false;
         // 检查命名空间是否存在，不存在则创建
         ensureFileSystemExists(fileSystemName);
         DirectoryNode newNode = new DirectoryNode(path);
@@ -211,7 +209,7 @@ public class MetaService {
         if (parent.getChildren().containsKey(childName)){
             throw new IllegalArgumentException("操作失败：路径 "+path+" 的父目录 "+parent.getPath()+" 已存在同名文件。");
         }
-        if (!metadataService.saveINode(fileSystemName,newNode)) throw new RuntimeException("操作失败：持久化文件失败。");
+        if (!metadataService.saveINode(fileSystemName,newNode)) throw new RuntimeException("操作失败：持久化目录失败。");
         parent.getChildren().put(childName, newNode);
         log.info("成功创建目录并持久化: {}", path);
     }
@@ -221,40 +219,36 @@ public class MetaService {
         String childName = getChildName(path);
         INode nodeToRemove = parent.getChildren().get(childName);
         if (nodeToRemove == null) {
-            log.warn("删除失败：路径 {} 不存在。", path);
             throw new IllegalArgumentException("删除失败：路径 " + path + " 不存在");
         }
 
         //删除文件夹 递归调用
-        while (nodeToRemove instanceof DirectoryNode && !((DirectoryNode) nodeToRemove).getChildren().isEmpty()) {
-            for(String child : ((DirectoryNode) nodeToRemove).getChildren().keySet()){
-                dfsDelete(fileSystemName, path , child);
-            }
+        if (nodeToRemove instanceof DirectoryNode) {
+            dfsDelete((DirectoryNode)nodeToRemove);
         }
-        //元数据实现批量删除inode信息和block信息？
+        //元数据实现批量删除inode信息和block信息
         if (!metadataService.deleteNode(fileSystemName,path)) throw new RuntimeException("数据库删除文件失败");
         parent.getChildren().remove(childName);
 
         log.info("成功删除路径并持久化: {}", path);
     }
 
-    private void dfsDelete(String fileSystemName, String parentDir,String childName) {
-        DirectoryNode parent = (DirectoryNode) findNode(fileSystemName, parentDir);
-        if(parent == null) throw new IllegalArgumentException("删除失败：路径 " + parentDir + " 不存在");
-        INode nodeToRemove = parent.getChildren().get(childName);
-        if (nodeToRemove == null) {
-            log.warn("删除失败：路径 {} 不存在。", parentDir+"/"+childName);
-            throw new IllegalArgumentException("删除失败：路径 " + parentDir+"/"+childName + " 不存在");
-        }
-        if(nodeToRemove instanceof DirectoryNode){
-            Map<String, INode> children = ((DirectoryNode) nodeToRemove).getChildren();
-            if(!children.isEmpty()) {
-                for (String child : children.keySet()){
-                    dfsDelete(fileSystemName, parentDir + "/" + childName, child);
-                }
+    private void dfsDelete(DirectoryNode dirNode) {
+        // 创建子节点名称列表副本，避免在遍历时修改集合
+        List<String> childNames = new ArrayList<>(dirNode.getChildren().keySet());
+
+        // 先递归删除所有子节点
+        for (String childName : childNames) {
+            INode childNode = dirNode.getChildren().get(childName);
+
+            if (childNode instanceof DirectoryNode) {
+                // 递归删除子目录
+                dfsDelete((DirectoryNode) childNode);
             }
+
+            // 从当前目录的子节点映射中移除该子节点
+            dirNode.getChildren().remove(childName);
         }
-        parent.getChildren().remove(childName);
     }
     public List<StatInfo> listdir(String fileSystemName, String path) {
         INode node = findNode(fileSystemName, path);
@@ -303,13 +297,11 @@ public class MetaService {
     public List<ReplicaData> addBlock(String fileSystem, String path) throws Exception {
         INode node = findNode(fileSystem, path);
         if (!(node instanceof FileNode)) {
-            log.error("addBlock失败：路径 {} 不是一个文件。", path);
             throw new IllegalArgumentException("addBlock失败：路径 " + path + " 不是一个文件。");
         }
         FileNode fileNode = (FileNode) node;
         List<String> selectedDS = pickThreeDataServers();
         if (selectedDS == null) {
-            log.error("addBlock失败：没有可用的dataServer");
             throw new RuntimeException("addBlock失败：没有可用的dataServer");
         }
 
@@ -329,8 +321,7 @@ public class MetaService {
             newReplicas.add(replica);
         }
         if (!metadataService.saveBlocks(fileSystem, path, newReplicas)) {
-            log.error("addBlock失败：为文件 {} 分配新块时，持久化失败！", path);
-            throw new RuntimeException("addBlock失败：为文件分配新块时，持久化失败！");
+            throw new RuntimeException("addBlock失败：为文件"+path+"分配新块时，持久化失败！");
         }
         fileNode.getReplicaData().addAll(newReplicas);
         fileNode.setMtime(System.currentTimeMillis());
@@ -364,7 +355,6 @@ public class MetaService {
     public void commitWrite(String fileSystem, String path, long size) {
         INode node = findNode(fileSystem, path);
         if (!(node instanceof FileNode)) {
-            log.error("commitWrite 失败：路径 {} 不是一个文件。", path);
             throw new IllegalArgumentException("commitWrite 失败：路径 " + path + " 不是一个文件。");
         }
         FileNode fileNode = (FileNode) node;

@@ -10,7 +10,9 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
@@ -19,11 +21,6 @@ import java.util.stream.Collectors;
  * 然后通过与 MetaServer 和 DataServer 的复杂交互，将这些数据块以多副本的形式
  * 可靠地写入到分布式文件系统中。
  * 它对用户隐藏了所有分布式存储的复杂性。
- * 数据的源头: 你的应用程序（用户代码）。
- * 你的操作: 你的程序调用 fsOutputStream.write(myData)，将你程序内存中的数据写入（Write Out）到 FSOutputStream 对象里。这个过程对于你的程序来说，就是输出。
- * 数据的流动: 数据从你的应用程序，流出到 FSOutputStream 对象的内部缓冲区。
- * 数据的目的地: 远程的分布式文件系统（具体来说是 dataServer 的磁盘）。
- * FSOutputStream 的工作: 当缓冲区满或者你调用 close() 时，FSOutputStream 会负责将这些数据通过网络发送，最终写入到远程的dataServer上。
  */
 @Slf4j
 public class FSOutputStream extends OutputStream {
@@ -58,6 +55,7 @@ public class FSOutputStream extends OutputStream {
      * 标记流是否已被用户关闭，用于防止在关闭后继续写入数据。
      */
     private boolean closed = false;
+    private final String fileSystemName;
 
     /**
      * 构造函数，由 EFileSystem.create() 方法调用。
@@ -66,14 +64,21 @@ public class FSOutputStream extends OutputStream {
      * @param path          文件的完整路径
      * @param metaServerUrl 主 MetaServer 的地址
      */
-    public FSOutputStream(String path, String metaServerUrl) {
+    public FSOutputStream(String path, String metaServerUrl,String fileSystemName) {
         if (path == null || metaServerUrl == null) {
             throw new IllegalArgumentException("文件路径和MetaServer地址不能为空。");
         }
         this.filePath = path;
         this.metaServerUrl = metaServerUrl;
+        this.fileSystemName = fileSystemName;
         log.info("【FSOutputStream】已为文件 '{}' 创建输出流。", path);
     }
+    private Map<String, String> createApiHeaders() {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("fileSystemName", this.fileSystemName);
+        return headers;
+    }
+
 
     /**
      * 写入单个字节到内部缓冲区。
@@ -103,15 +108,15 @@ public class FSOutputStream extends OutputStream {
     public synchronized void write(byte[] b, int off, int len) throws IOException {
         ensureOpen();
         // 参数校验
-        if ((off < 0) || (off > b.length) || (len < 0) || ((off + len) > b.length) || ((off + len) < 0)) {
+        if (b == null) {
+            throw new NullPointerException();
+        } else if ((off < 0) || (off > b.length) || (len < 0) || ((off + len) > b.length) || ((off + len) < 0)) {
             throw new IndexOutOfBoundsException();
         } else if (len == 0) {
             return;
         }
 
         // 这个循环是为了处理一次写入的数据量大于缓冲区剩余空间的情况。
-        // 例如，缓冲区还剩1MB空间，但用户要写入3MB数据，这个循环会执行多次，
-        // 第一次写1MB并刷写，第二次写1MB并刷写，第三次写1MB并等待下一次写入。
         int remaining = len;
         int currentOffset = off;
         while (remaining > 0) {
@@ -144,10 +149,10 @@ public class FSOutputStream extends OutputStream {
             log.info("【FSOutputStream】正在关闭流，准备刷写最后一个数据块...");
             flushBlock();
 
-            // 2. （可选但推荐）通知 MetaServer 文件写入已完成。
+            // 2. 通知 MetaServer 文件写入已完成。
             //    这个请求可以让 MetaServer 精确地更新文件的最终大小、修改时间等元数据。
             String closeFileUrl = metaServerUrl + "/close?path=" + filePath;
-            HttpClientUtil.doPost(closeFileUrl, null, -1);
+            HttpClientUtil.doPostAndGetResponse(closeFileUrl, createApiHeaders(), null, -1);
 
             log.info("【FSOutputStream】文件 '{}' 的输出流已成功关闭。", filePath);
         } finally {
@@ -179,10 +184,13 @@ public class FSOutputStream extends OutputStream {
 
         // --- 步骤 1: 联系 MetaServer (总调度)，获取新块的存储指令 ---
         String addBlockUrl = metaServerUrl + "/addblock?path=" + filePath;
-        // 发起 POST 请求，MetaServer 会为我们分配一个新的块ID和3个副本的存储位置
-        String replicaListJson = HttpClientUtil.doPost(addBlockUrl, null, -1);
-        if (replicaListJson == null) {
-            throw new IOException("无法从 MetaServer 获取新数据块的存储位置。");
+        HttpClientUtil.HttpResponseWrapper addBlockResponse = HttpClientUtil.doPostAndGetResponse(addBlockUrl, createApiHeaders(), null, -1);
+        if (!addBlockResponse.isSuccess()) {
+            throw new IOException("无法从 MetaServer 获取新数据块的存储位置。状态码: " + addBlockResponse.getStatusCode());
+        }
+        String replicaListJson = addBlockResponse.getBody();
+        if (replicaListJson == null || replicaListJson.isEmpty()) {
+            throw new IOException("MetaServer 返回了空的副本位置列表。");
         }
 
         List<ReplicaData> replicas;
@@ -194,12 +202,12 @@ public class FSOutputStream extends OutputStream {
         }
 
         // 健壮性检查
-        if (replicas == null || replicas.size() < 3) {
-            throw new IOException("MetaServer 未返回足够的副本位置（需要至少3个）。");
+        if (replicas.isEmpty()) {
+            throw new IOException("MetaServer 未返回任何副本位置。");
         }
 
         // 从返回的列表中获取块ID（假设同一个块的所有副本ID都相同）
-        String blockId = replicas.get(0).id;
+        String blockId = replicas.get(0).getId();
         byte[] dataToWrite = buffer.toByteArray();
         log.info("【管道写入】启动，路径: {}, 块ID: {}, 大小: {} bytes", filePath, blockId, dataToWrite.length);
 
@@ -212,42 +220,25 @@ public class FSOutputStream extends OutputStream {
         // 将次要副本的地址拼接成逗号分隔的字符串，例如 "ip2:port2,ip3:port3"
         // 这个字符串将作为参数，指令主副本将数据转发给谁
         String replicaForwardTo = secondaryReplicas.stream()
-                .map(replica -> replica.dsNode)
+                .map(ReplicaData::getDsNode)
                 .collect(Collectors.joining(","));
 
         // --- 步骤 3: 客户端只向主副本发起写入请求 ---
-        /*
-                    * 主副本 DS1 (收到客户端请求):
-            接收数据和 replicaForwardTo="ds2:port,ds3:port" 指令。
-            并行操作:
-            本地写入: 将数据写入自己的磁盘。
-            远程转发: 向 DS2 发起一个 /write 请求，请求中附带数据和新的 replicaForwardTo="ds3:port" 指令。
-            等待确认: 等待 DS2 返回的ACK。
-            最终确认: 当自己写入成功并且收到了 DS2 的ACK后，才向客户端返回最终的成功ACK。
-            次要副本 DS2 (收到 DS1 的请求):
-            它的行为和 DS1 几乎一样，只是它的上游是 DS1，下游是 DS3。
-            它会把数据写入本地，并转发给 DS3（此时 replicaForwardTo 为空）。
-            它会等待 DS3 的ACK，然后在自己也写入成功后，向 DS1 返回ACK。
-            最后一个副本 DS3 (收到 DS2 的请求):
-            它收到请求时，发现 replicaForwardTo 为空，知道自己是管道的末端。
-            它的职责最简单: 只需将数据写入本地磁盘。
-            写入成功后，立即向上游 DS2 返回ACK。
-            * */
         String writeUrl = String.format("http://%s/write?blockId=%s&replicaForwardTo=%s",
-                primaryReplica.dsNode, blockId, replicaForwardTo);
+                primaryReplica.getDsNode(), blockId, replicaForwardTo);
 
-        log.info("【管道写入】向主副本 {} 发送数据，并指令其转发至: [{}]", primaryReplica.dsNode, replicaForwardTo);
-        boolean success;
+        log.info("【管道写入】向主副本 {} 发送数据，并指令其转发至: [{}]", primaryReplica.getDsNode(), replicaForwardTo);
+        HttpClientUtil.HttpResponseWrapper writeResponse;
         try (ByteArrayInputStream inputStream = new ByteArrayInputStream(dataToWrite)) {
             // 使用 HttpClientUtil 将数据块内容作为请求体发送出去
-            String response = HttpClientUtil.doPost(writeUrl, inputStream, dataToWrite.length);
-            // 检查响应，确认整个管道写入是否成功
-            success = response != null && (response.equalsIgnoreCase("true") || response.equalsIgnoreCase("\"OK\""));
+            writeResponse = HttpClientUtil.doPostAndGetResponse(writeUrl, createApiHeaders(), inputStream, dataToWrite.length);
         }
 
-        if (!success) {
+        // 检查响应，确认整个管道写入是否成功
+        if (!writeResponse.isSuccess()) {
             // 如果最终的确认失败，抛出异常，让上层用户知道写入失败
-            throw new IOException("向主副本 " + primaryReplica.dsNode + " 写入数据块 " + blockId + " 失败。");
+            throw new IOException("向主副本 " + primaryReplica.getDsNode() + " 写入数据块 " + blockId + " 失败。"
+                    + "状态码: " + writeResponse.getStatusCode() + ", 响应: " + writeResponse.getBody());
         }
 
         log.info("【管道写入】块 {} 写入流程已成功启动并收到最终确认。", blockId);

@@ -84,10 +84,6 @@ public class MetaController {
             return new ResponseEntity(HttpStatus.NOT_FOUND);
         }
         List<StatInfo> listdir = metaService.listdir(fileSystemName, path);
-        if(listdir.isEmpty()){
-            log.warn("传入的路径{}不是目录类型",path);
-            return new ResponseEntity(HttpStatus.NOT_FOUND);
-        }
         return new ResponseEntity(listdir,HttpStatus.OK);
     }
     @RequestMapping("delete")
@@ -111,7 +107,7 @@ public class MetaController {
      * @param path           正在写入的文件的路径
      * @return 成功则返回一个包含3个 ReplicaData 对象的列表 (200 OK)，失败则返回 500 Internal Server Error
      */
-    @RequestMapping("addblock") // 新增/重命名接口以匹配客户端逻辑
+    @RequestMapping("addblock")
     public ResponseEntity<List<ReplicaData>> addBlock(@RequestHeader String fileSystemName, @RequestParam String path) {
         List<ReplicaData> newBlockReplicas;
         try {
