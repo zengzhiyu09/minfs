@@ -84,10 +84,6 @@ public class MetaController {
             return new ResponseEntity(HttpStatus.NOT_FOUND);
         }
         List<StatInfo> listdir = metaService.listdir(fileSystemName, path);
-        if(listdir.isEmpty()){
-            log.warn("传入的路径{}不是目录类型",path);
-            return new ResponseEntity(HttpStatus.NOT_FOUND);
-        }
         return new ResponseEntity(listdir,HttpStatus.OK);
     }
     @RequestMapping("delete")

@@ -52,6 +52,7 @@ class SQLiteTest {
         FileNode file = (FileNode) dir2.getChildren().get("test.txt");
         file.setSize(100L);
         file.setMtime(System.currentTimeMillis());//是否应该放在update中？
+        file.setFileUUID("1234567890");
         boolean b = metadataService.updateNode("default",file);
         assertTrue(b);
     }

@@ -17,11 +17,11 @@ public interface BlockMapper {
     List<Block> findAll(@Param("fileSystem")String fileSystem);
 
     @Insert({
-        "<script>",
-        "INSERT INTO blocks (block_id, file_path, ds_node,file_system) VALUES ",
-        "<foreach collection='blocks' item='block' separator=','>",
-        "(#{block.blockId}, #{block.filePath}, #{block.dsNode}, #{block.fileSystem})",
-        "</foreach>",
+        "<script>"+
+        "INSERT INTO blocks (block_id, file_path, ds_node,file_system) VALUES "+
+        "<foreach collection='blocks' item='block' separator=','>"+
+        "(#{block.blockId}, #{block.filePath}, #{block.dsNode}, #{block.fileSystem})"+
+        "</foreach>"+
         "</script>"
     })
     int batchInsert(@Param("blocks") List<Block> blocks);

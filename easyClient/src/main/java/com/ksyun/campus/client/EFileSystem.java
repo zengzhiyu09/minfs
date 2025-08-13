@@ -129,7 +129,7 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) return null;
 
-        String url = metaServerUrl + "/getstatus?path=" + path;
+        String url = metaServerUrl + "/stats?path=" + path;
         String responseJson = HttpClientUtil.doGet(url);
         if (responseJson == null) return null;
 
@@ -147,7 +147,7 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
         String metaServerUrl = getMetaServerUrl();
         if (metaServerUrl == null) return Collections.emptyList();
 
-        String url = metaServerUrl + "/liststatus?path=" + path;
+        String url = metaServerUrl + "/listdir?path=" + path;
         String responseJson = HttpClientUtil.doGet(url);
         if (responseJson == null) return Collections.emptyList();
 
