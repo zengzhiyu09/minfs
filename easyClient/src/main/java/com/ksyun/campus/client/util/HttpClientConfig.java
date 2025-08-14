@@ -9,7 +9,7 @@ import lombok.Data;
 public class HttpClientConfig {
 	private int socketSendBufferSizeHint = 8192;
 	private int socketReceiveBufferSizeHint = 8192;
-	private int maxConnectionsPerRoute = 20;
+	private int maxConnectionsPerRoute = 5000;
 	/**
 	 * socket超时时间，单位毫秒
 	 */
@@ -22,7 +22,7 @@ public class HttpClientConfig {
 	/**
 	 *httpclient 最大连接数
 	 */
-	private int maxConnections = 50;
+	private int maxConnections = 1000;
 	/**
 	 * httpclient 重试次数
 	 */

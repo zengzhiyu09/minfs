@@ -13,7 +13,6 @@ import org.springframework.boot.web.embedded.tomcat.TomcatWebServer;
 import org.springframework.boot.web.server.WebServer;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.stereotype.Component;
-import sun.nio.ch.ThreadPool;
 
 import javax.annotation.PreDestroy;
 import java.net.InetAddress;

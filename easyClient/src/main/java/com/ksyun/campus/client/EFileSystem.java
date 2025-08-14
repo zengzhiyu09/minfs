@@ -261,4 +261,8 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
         EFileSystem fs = new EFileSystem();
         System.out.println(fs.getClusterInfo());
     }
+
+    public String getDefaultFileSystemName() {
+        return this.defaultFileSystemName;
+    }
 }

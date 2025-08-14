@@ -19,7 +19,7 @@ public class EFileSystemDemo {
         try (EFileSystem fs = new EFileSystem()) {
             // 定义我们将要操作的路径
             String dirPath = "/demo-dir";
-            String filePath = dirPath + "/demo-file6.txt";
+            String filePath = dirPath + "/demo-file7.txt";
            // --- 1. 获取集群信息 ---
             System.out.println("\n[1. 获取集群信息]");
             ClusterInfo clusterInfo = fs.getClusterInfo();
@@ -34,8 +34,8 @@ public class EFileSystemDemo {
             System.out.println("\n[2. 创建目录: " + dirPath + "]");
             boolean mkdirSuccess = fs.mkdir(dirPath);
             System.out.println("  创建目录" + (mkdirSuccess ? "成功！" : "失败！"));*/
-            // --- 3. 创建文件并写入内容 ---
-         /*  System.out.println("\n[3. 创建文件并写入: " + filePath + "]");
+          /*  // --- 3. 创建文件并写入内容 ---
+           System.out.println("\n[3. 创建文件并写入: " + filePath + "]");
             try (FSOutputStream out = fs.create(filePath)) {
                 if (out != null) {
                     String content = "Hello, EFileSystem! This is a test content.";
@@ -45,7 +45,6 @@ public class EFileSystemDemo {
                     System.out.println("  创建文件失败！");
                 }
             } // FSOutputStream 会在这里被自动关闭，数据应该会被提交*/
-
        /*     // --- 4. 获取文件状态 ---
             System.out.println("\n[4. 获取文件状态: " + filePath + "]");
             StatInfo fileStat = fs.getFileStats(filePath);
@@ -54,7 +53,7 @@ public class EFileSystemDemo {
             } else {
                 System.out.println("  获取文件状态失败！");
             }*/
-         /*   // --- 5. 列出目录内容 ---
+            // --- 5. 列出目录内容 ---
             System.out.println("\n[5. 列出目录内容: " + dirPath + "]");
             List<StatInfo> stats = fs.listFileStats(dirPath);
             if (stats != null && !stats.isEmpty()) {
@@ -65,8 +64,7 @@ public class EFileSystemDemo {
             } else {
                 System.out.println("  目录为空或列出失败！");
             }
-*/
-            // --- 6. 打开文件并读取内容 ---
+          /*  // --- 6. 打开文件并读取内容 ---
             System.out.println("\n[6. 打开文件并读取: " + filePath + "]");
             try (FSInputStream in = fs.open(filePath)) {
                 if (in != null) {
@@ -81,22 +79,22 @@ public class EFileSystemDemo {
                 } else {
                     System.out.println("  打开文件失败！");
                 }
-            } // FSInputStream 会在这里被自动关闭
+            } // FSInputStream 会在这里被自动关闭*/
 
         /*    // --- 7. 删除文件 ---
             System.out.println("\n[7. 删除文件: " + filePath + "]");
             boolean deleteFileSuccess = fs.delete(filePath);
             System.out.println("  删除文件" + (deleteFileSuccess ? "成功！" : "失败！"));*/
 
-        /*    // --- 8. 删除目录 ---
+          // --- 8. 删除目录 ---
             System.out.println("\n[8. 删除目录: " + dirPath + "]");
             boolean deleteDirSuccess = fs.delete(dirPath);
-            System.out.println("  删除目录" + (deleteDirSuccess ? "成功！" : "失败！"));*/
+            System.out.println("  删除目录" + (deleteDirSuccess ? "成功！" : "失败！"));
 
-      /*      // --- 9. 验证删除结果 ---
+          // --- 9. 验证删除结果 ---
             System.out.println("\n[9. 验证删除结果]");
             StatInfo deletedStat = fs.getFileStats(dirPath);
-            System.out.println("  再次获取目录状态: " + (deletedStat == null ? "null (已删除)" : "未删除！"));*/
+            System.out.println("  再次获取目录状态: " + (deletedStat == null ? "null (已删除)" : "未删除！"));
 
 
         } catch (Exception e) {

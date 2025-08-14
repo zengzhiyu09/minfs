@@ -217,6 +217,7 @@ public class MetaService {
         DirectoryNode parent = getParentNode(fileSystemName, path);
         String childName = getChildName(path);
         INode nodeToRemove = parent.getChildren().get(childName);
+        log.info("开始删除文件: {},{}",fileSystemName, path);
         if (nodeToRemove == null) {
             throw new IllegalArgumentException("删除失败：路径 " + path + " 不存在");
         }
@@ -277,7 +278,7 @@ public class MetaService {
                         Collectors.mapping(replica -> replica.id, Collectors.toList())
                 ));
 
-
+        log.info("文件代码块"+dsNodeToBlockIds.toString());
         // 向每个DataServer发送批量删除请求
         for (Map.Entry<String, List<String>> entry : dsNodeToBlockIds.entrySet()) {
             String dsNode = entry.getKey();
@@ -293,7 +294,7 @@ public class MetaService {
 
                 Map<String, String> headers = new HashMap<>();
                 headers.put("fileSystemName", fileSystemName);
-
+                log.info("开始删除");
                 // 发送GET请求执行批量删除操作
                 String response = HttpClientUtil.doPostWithJson(deleteUrl,headers,jsonBody);
 

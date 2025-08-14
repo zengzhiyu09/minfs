@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+
+    <!-- 
+      1. 定义一个控制台输出器 (Appender)，叫 "CONSOLE"
+      它负责将日志格式化并打印到 System.out
+    -->
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <!-- 
+              定义日志输出的格式
+              %d: 日期和时间
+              %thread: 线程名
+              %-5level: 日志级别，左对齐，占5个字符
+              %logger{36}: Logger 的名字（通常是类名），最长36个字符
+              %msg: 日志内容
+              %n: 换行符
+            -->
+            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+        </encoder>
+    </appender>
+
+    <!-- 
+      2. 这是核心配置部分：设置不同包的日志级别
+    -->
+
+    <!-- 
+      为您的客户端代码所在的包设置日志级别为 INFO
+      这将让所有 com.ksyun.campus.client 包以及其子包下的 log.info() 都被打印出来。
+      如果您想看更详细的 log.debug()，可以把 level 改成 "DEBUG"。
+    -->
+    <logger name="com.ksyun.campus.client" level="INFO" />
+
+    <!-- 
+      (可选，但强烈推荐) 为了让日志输出更干净，
+      可以将 ZK 和 Apache HttpClient 的日志级别调高到 WARN，
+      这样就不会打印它们内部大量的 DEBUG 和 INFO 级别的调试信息了。
+    -->
+    <logger name="org.apache.zookeeper" level="WARN"/>
+    <logger name="org.apache.hc.client5" level="WARN"/>
+
+    <!-- 
+      3. 配置根日志记录器 (Root Logger)
+      这是所有 logger 的“兜底”配置。
+    -->
+    <root level="INFO">
+        <!-- 将我们上面定义的 "CONSOLE" 输出器附加到根 logger 上 -->
+        <appender-ref ref="CONSOLE" />
+    </root>
+
+</configuration>

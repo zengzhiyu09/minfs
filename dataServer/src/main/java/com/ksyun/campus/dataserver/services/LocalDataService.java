@@ -89,7 +89,7 @@ public class LocalDataService implements DataService {
             log.warn("【DataService】写入请求被拒绝，因为 fileSystemName, blockId 或 inputStream 为 null。");
             return false;
         }
-
+            log.info("写入开始");
         try {
             // 1. 构建命名空间目录的路径 (e.g., /data/minfs/dataserver/my-fs)
             Path namespaceDir = this.instanceRootPath.resolve(fileSystemName);
@@ -99,7 +99,7 @@ public class LocalDataService implements DataService {
 
             // 3. 构建最终的完整文件路径 (e.g., /data/minfs/dataserver/my-fs/blk-123)
             Path filePath = namespaceDir.resolve(blockId);
-
+            log.info("开始写入{}", inputStream.available());
             // 4. 使用 java.nio.file.Files.copy() 方法，这是一个高效且现代的文件操作方式。
             //    它能很好地处理大文件，因为它在内部使用了缓冲区。
             //    StandardCopyOption.REPLACE_EXISTING 选项表示如果同名文件已存在，则直接覆盖它。

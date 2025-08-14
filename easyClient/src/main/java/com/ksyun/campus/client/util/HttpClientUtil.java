@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public class HttpClientUtil {
@@ -125,9 +126,21 @@ public class HttpClientUtil {
             InputStreamEntity reqEntity = new InputStreamEntity(inputStream, length, ContentType.APPLICATION_OCTET_STREAM);
             httpPost.setEntity(reqEntity);
         }
+        long startTime = System.nanoTime(); // 使用纳秒计时更精确
+        log.info("==> HTTP POST [START] URL: {}", url);
+        // 为了安全和简洁，可以只在DEBUG级别打印完整的Headers和Body信息
+        log.info("==> HTTP POST Headers: {}", headers);
+        log.info("==> HTTP POST Body Length: {}", length);
 
         try (CloseableHttpResponse response = getHttpClient().execute(httpPost)) {
-            return handleResponseToWrapper(url, response);
+            HttpResponseWrapper wrapper = handleResponseToWrapper(url, response); // 这个方法内部已经有失败日志了
+
+            // --- 【新增】成功返回日志 ---
+            long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startTime);
+            log.info("<== HTTP POST [SUCCESS] URL: {}, Status: {}, Duration: {}ms",
+                    url, wrapper.getStatusCode(), durationMs);
+            log.info("<== HTTP POST Response Body: {}", wrapper.getBody());
+            return wrapper;
         } catch (IOException | ParseException e) {
             log.error("【HttpClientUtil】执行POST请求时发生严重异常, URL: {}", url, e);
             return new HttpResponseWrapper(500, e.getMessage());

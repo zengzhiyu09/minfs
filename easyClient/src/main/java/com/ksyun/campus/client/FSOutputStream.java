@@ -56,6 +56,7 @@ public class FSOutputStream extends OutputStream {
      */
     private boolean closed = false;
     private final String fileSystemName;
+    private int flushCounter = 0;
 
     /**
      * 构造函数，由 EFileSystem.create() 方法调用。
@@ -177,6 +178,8 @@ public class FSOutputStream extends OutputStream {
      * 这是整个类的核心和最复杂的逻辑。
      */
     private void flushBlock() throws IOException {
+        flushCounter++; // 每次调用都增加计数
+        log.info("【FSOutputStream】第 {} 次调用 flushBlock() 开始...", flushCounter);
         // 如果缓冲区是空的（比如连续调用两次flush），则无需任何操作
         if (buffer.size() == 0) {
             return;
@@ -231,12 +234,13 @@ public class FSOutputStream extends OutputStream {
         HttpClientUtil.HttpResponseWrapper writeResponse;
         try (ByteArrayInputStream inputStream = new ByteArrayInputStream(dataToWrite)) {
             // 使用 HttpClientUtil 将数据块内容作为请求体发送出去
+            log.info("开始发送请求");
             writeResponse = HttpClientUtil.doPostAndGetResponse(writeUrl, createApiHeaders(), inputStream, dataToWrite.length);
         }
-
-        // 检查响应，确认整个管道写入是否成功
-        if (!writeResponse.isSuccess()) {
-            // 如果最终的确认失败，抛出异常，让上层用户知道写入失败
+        log.info("有东西吗"+ writeResponse);
+        if (writeResponse.isSuccess()) {
+            log.info("【管道写入】成功收到最终确认！块ID: {}, 主副本: {}", blockId, primaryReplica.getDsNode());
+        } else {
             throw new IOException("向主副本 " + primaryReplica.getDsNode() + " 写入数据块 " + blockId + " 失败。"
                     + "状态码: " + writeResponse.getStatusCode() + ", 响应: " + writeResponse.getBody());
         }
