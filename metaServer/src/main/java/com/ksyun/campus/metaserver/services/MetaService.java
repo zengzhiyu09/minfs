@@ -273,7 +273,7 @@ public class MetaService {
         dataServerMsgList.add(dataServerMsg);
     }
     List<String>slaveServers = client.getChildren().forPath(META_SERVER_REGISTRY_PATH);
-    List<String>masterMetaServer=client.getChildren().forPath(META_SERVER_REGISTRY_PATH+"/master");
+    List<String>masterMetaServer=client.getChildren().forPath("/minfs/master");
     String master=masterMetaServer.get(0);
     String masterAddress[]=master.split(":");
     MetaServerMsg masterMetaServerMsg = new MetaServerMsg();

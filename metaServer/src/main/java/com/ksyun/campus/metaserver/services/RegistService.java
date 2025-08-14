@@ -13,6 +13,7 @@ import org.springframework.boot.web.embedded.tomcat.TomcatWebServer;
 import org.springframework.boot.web.server.WebServer;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.stereotype.Component;
+import sun.nio.ch.ThreadPool;
 
 import javax.annotation.PreDestroy;
 import java.net.InetAddress;
@@ -63,6 +64,12 @@ private void unLock(){
             }
 }
     public void registToCenter() throws Exception {
+        if(client.checkExists().forPath("/minfs/metaServers")== null){
+            client.create().creatingParentsIfNeeded().withMode(CreateMode.PERSISTENT).forPath("/minfs/metaServers");
+        }
+        if(client.checkExists().forPath("/minfs/master")== null){
+            client.create().creatingParentsIfNeeded().withMode(CreateMode.PERSISTENT).forPath("/minfs/master");
+        }
         String host = InetAddress.getLocalHost().getHostAddress();
         WebServer server = context.getWebServer();
         TomcatWebServer tomcatWebServer = (TomcatWebServer) server;
@@ -72,16 +79,16 @@ private void unLock(){
             PathChildrenCacheEvent.Type type = event.getType();
             if (type == PathChildrenCacheEvent.Type.CHILD_ADDED) {
                 if (tryLock()) {
-                List<String> list = client.getChildren().forPath("/minfs/metaServers/master");
+                List<String> list = client.getChildren().forPath("/minfs/master");
                 if (list.isEmpty()) {
-                    client.create().withMode(CreateMode.EPHEMERAL).forPath("/minfs/metaServers/master/" + host + ":" + port);
+                    client.create().withMode(CreateMode.EPHEMERAL).forPath("/minfs/master/" + host + ":" + port);
                     log.info("metaServer主节点变更:{}", host + ":" + port);
                 }
                 unLock();
                 }
 
             } else {
-                List<String> list = client.getChildren().forPath("/minfs/metaServers/master");
+                List<String> list = client.getChildren().forPath("/minfs/master");
                 if(!list.isEmpty()){
                     List<String>childrens=client.getChildren().forPath("/minfs/metaServers");
                     if(childrens.contains(list.get(0))){
@@ -90,13 +97,13 @@ private void unLock(){
                 }
                 if (tryLock()) {
                     if (!list.isEmpty()) {
-                        client.delete().forPath("/minfs/metaServers/master/" + list.get(0));
+                        client.delete().forPath("/minfs/master/" + list.get(0));
                     }
                     List<String>child=client.getChildren().forPath("/minfs/metaServers");
                     Collections.sort(child);
                     String ip = child.get(0);
                     try {
-                        client.create().withMode(CreateMode.EPHEMERAL).forPath("/minfs/metaServers/master/" + ip);
+                        client.create().withMode(CreateMode.EPHEMERAL).forPath("/minfs/master/" + ip);
                     } catch (Exception e) {
                         log.error("master节点已存在");
                     }
@@ -108,7 +115,6 @@ private void unLock(){
         nodeCache.start();
         String path = "/minfs/metaServers/"+host+":" + port;
         client.create().withMode(CreateMode.EPHEMERAL).forPath(path);
-
 
     }
 

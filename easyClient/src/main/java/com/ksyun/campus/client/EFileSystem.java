@@ -256,4 +256,9 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
         log.info("【EFileSystem】实例正在关闭，相关资源将通过JVM关闭钩子释放。");
         // HttpClientUtil.shutdown() 会由其内部的关闭钩子处理，这里无需显式调用。
     }
+
+    public static void main(String[] args) throws Exception {
+        EFileSystem fs = new EFileSystem();
+        System.out.println(fs.getClusterInfo());
+    }
 }
