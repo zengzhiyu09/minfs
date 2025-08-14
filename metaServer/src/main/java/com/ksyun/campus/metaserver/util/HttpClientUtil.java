@@ -14,12 +14,14 @@ import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.io.entity.InputStreamEntity;
+import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 @Slf4j
 public class HttpClientUtil {
@@ -69,6 +71,35 @@ public class HttpClientUtil {
             throw new RuntimeException(e);
         }
     }
+    public static String doPostWithJson(String url, Map<String, String> headers, String jsonBody) {
+        HttpPost httpPost = new HttpPost(url);
+
+        // 添加请求头
+        if (headers != null) {
+            headers.forEach(httpPost::addHeader);
+        }
+
+        // 设置Content-Type为application/json（如果没有手动设置）
+        if (headers == null || !headers.containsKey("Content-Type")) {
+            httpPost.addHeader("Content-Type", "application/json");
+        }
+
+        // 设置JSON请求体
+        if (jsonBody != null) {
+            StringEntity stringEntity = new StringEntity(jsonBody, ContentType.APPLICATION_JSON);
+            httpPost.setEntity(stringEntity);
+        }
+
+        try (CloseableHttpResponse response = getHttpClient().execute(httpPost)) {
+            return handleResponse(url, response);
+        } catch (IOException e) {
+            log.error("【HttpClientUtil】执行POST请求时发生IO异常, URL: {}", url, e);
+            return null;
+        } catch (ParseException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
 
     public static String doPost(String url, InputStream inputStream, long length) {
         HttpPost httpPost = new HttpPost(url);

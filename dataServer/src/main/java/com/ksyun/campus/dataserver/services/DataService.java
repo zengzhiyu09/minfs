@@ -1,6 +1,7 @@
 package com.ksyun.campus.dataserver.services;
 
 import java.io.InputStream;
+import java.util.List;
 
 /**
  * DataService 接口，定义了数据块在本地磁盘上的核心操作。
@@ -30,4 +31,12 @@ public interface DataService {
      * @return 删除成功或文件本就不存在时返回 true，否则返回 false
      */
     boolean deleteBlock(String fileSystemName,String blockId);
+
+    /**
+     * 批量删除数据块
+     * @param fileSystemName 命名系统
+     * @param blockIds 数据块ID列表
+     * @return 批量删除结果
+     */
+    LocalDataService.BatchDeleteResult deleteBlocks(String fileSystemName, List<String> blockIds);
 }

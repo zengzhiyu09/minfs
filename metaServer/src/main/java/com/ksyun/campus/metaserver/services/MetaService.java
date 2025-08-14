@@ -3,6 +3,7 @@ package com.ksyun.campus.metaserver.services;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ksyun.campus.metaserver.domain.*;
+import com.ksyun.campus.metaserver.util.HttpClientUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.curator.framework.CuratorFramework;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -41,8 +42,7 @@ public class MetaService {
         log.info("【MetaService】已从持久化存储中恢复元数据。");
 
 
-        //todo： 启动对DataServer节点的监听
-        //watchDataServers();
+
     }
 
     /**
@@ -145,8 +145,7 @@ public class MetaService {
         if (path.equals("/")) return root;
         String[] parts = path.split("/");
         INode current = root;
-        for (int i = 1; i < parts.length; i++) {
-            String name = parts[i];
+        for (String name : parts) {
             if (name.isEmpty()) continue;
             if (!(current instanceof DirectoryNode)) return null;
             current = ((DirectoryNode) current).getChildren().get(name);//父目录换到子目录
@@ -221,10 +220,15 @@ public class MetaService {
         if (nodeToRemove == null) {
             throw new IllegalArgumentException("删除失败：路径 " + path + " 不存在");
         }
+        // 如果是文件节点，需要先删除DataServer上的数据块
+        if (nodeToRemove instanceof FileNode) {
+            FileNode fileNode = (FileNode) nodeToRemove;
+            deleteDataBlocks(fileSystemName, fileNode);
+        }
 
         //删除文件夹 递归调用
         if (nodeToRemove instanceof DirectoryNode) {
-            dfsDelete((DirectoryNode)nodeToRemove);
+            dfsDelete(fileSystemName,(DirectoryNode)nodeToRemove);
         }
         //元数据实现批量删除inode信息和block信息
         if (!metadataService.deleteNode(fileSystemName,path)) throw new RuntimeException("数据库删除文件失败");
@@ -233,7 +237,7 @@ public class MetaService {
         log.info("成功删除路径并持久化: {}", path);
     }
 
-    private void dfsDelete(DirectoryNode dirNode) {
+    private void dfsDelete(String fileSystemName, DirectoryNode dirNode) {
         // 创建子节点名称列表副本，避免在遍历时修改集合
         List<String> childNames = new ArrayList<>(dirNode.getChildren().keySet());
 
@@ -243,11 +247,65 @@ public class MetaService {
 
             if (childNode instanceof DirectoryNode) {
                 // 递归删除子目录
-                dfsDelete((DirectoryNode) childNode);
+                dfsDelete(fileSystemName,(DirectoryNode) childNode);
             }
-
+            // 如果是文件节点，需要先删除DataServer上的数据块
+            if (childNode instanceof FileNode) {
+                FileNode fileNode = (FileNode) childNode;
+                deleteDataBlocks(fileSystemName, fileNode);
+            }
             // 从当前目录的子节点映射中移除该子节点
             dirNode.getChildren().remove(childName);
+        }
+    }
+    /**
+     * 删除文件在各个DataServer上的数据块
+     * @param fileSystemName 文件系统名称
+     * @param fileNode 文件节点
+     */
+    private void deleteDataBlocks(String fileSystemName, FileNode fileNode) {
+        List<ReplicaData> replicas = fileNode.getReplicaData();
+        if (replicas == null || replicas.isEmpty()) {
+            log.info("文件 {} 没有数据块需要删除", fileNode.getPath());
+            return;
+        }
+
+        // 按dsNode分组，将发送到同一DataServer的所有blockId收集在一起
+        Map<String, List<String>> dsNodeToBlockIds = replicas.stream()
+                .collect(Collectors.groupingBy(
+                        replica -> replica.dsNode,
+                        Collectors.mapping(replica -> replica.id, Collectors.toList())
+                ));
+
+
+        // 向每个DataServer发送批量删除请求
+        for (Map.Entry<String, List<String>> entry : dsNodeToBlockIds.entrySet()) {
+            String dsNode = entry.getKey();
+            List<String> blockIds = entry.getValue();
+
+            try {
+                // 构造批量删除URL
+                String deleteUrl = String.format("http://%s/deleteBatch", dsNode);
+
+
+                // 序列化blockIds为JSON
+                String jsonBody = objectMapper.writeValueAsString(blockIds);
+
+                Map<String, String> headers = new HashMap<>();
+                headers.put("fileSystemName", fileSystemName);
+
+                // 发送GET请求执行批量删除操作
+                String response = HttpClientUtil.doPostWithJson(deleteUrl,headers,jsonBody);
+
+                if (response != null) {
+                    log.info("成功在DataServer {} 上批量删除 {} 个块", dsNode, blockIds.size());
+                } else {
+                    log.warn("在DataServer {} 上批量删除 {} 个块失败", dsNode, blockIds.size());
+                }
+            } catch (Exception e) {
+                log.error("在DataServer {} 上批量删除 {} 个块时发生异常", dsNode, blockIds.size(), e);
+                // 不抛出异常，继续处理其他DataServer
+            }
         }
     }
     public List<StatInfo> listdir(String fileSystemName, String path) {

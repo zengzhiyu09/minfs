@@ -1,6 +1,7 @@
 package com.ksyun.campus.dataserver.controller;
 
 import com.ksyun.campus.dataserver.services.DataService;
+import com.ksyun.campus.dataserver.services.LocalDataService;
 import com.ksyun.campus.dataserver.services.StatusReportService;
 import com.ksyun.campus.dataserver.util.HttpClientUtil;
 import lombok.extern.slf4j.Slf4j;
@@ -205,6 +206,67 @@ public class DataController {
             return new ResponseEntity<>("复制过程中发生IO错误。", HttpStatus.INTERNAL_SERVER_ERROR);
         }
     }
+    /**
+     * 从本地磁盘删除一个指定的数据块。
+     */
+    @RequestMapping(value = "delete", method = RequestMethod.DELETE)
+    public ResponseEntity<String> deleteFile(
+            @RequestHeader("fileSystemName") String fileSystemName,
+            @RequestParam String blockId) {
+        log.info("接收到删除请求 -> 命名空间: {}, 块ID: {}", fileSystemName, blockId);
+
+        boolean deleted = dataService.deleteBlock(fileSystemName, blockId);
+
+        if (deleted) {
+            log.info("成功删除块 {}，命名空间: {}", blockId, fileSystemName);
+            return new ResponseEntity<>("OK", HttpStatus.OK);
+        } else {
+            log.warn("删除失败：在命名空间 {} 中删除块 {} 失败", fileSystemName, blockId);
+            return new ResponseEntity<>("删除数据块失败", HttpStatus.INTERNAL_SERVER_ERROR);
+        }
+    }
+    /**
+     * 批量删除本地磁盘上的数据块。
+     *
+     * @param fileSystemName 文件系统名称（命名空间）
+     * @param blockIds       要删除的数据块ID列表
+     * @return 成功返回 "OK" 并返回 200 状态码，部分失败返回 207 状态码，全部失败返回 500 状态码
+     */
+    @RequestMapping(value = "deleteBatch")
+    public ResponseEntity<String> deleteBatchFiles(
+            @RequestHeader("fileSystemName") String fileSystemName,
+            @RequestBody List<String> blockIds) {
+
+        if (fileSystemName == null || fileSystemName.isEmpty() || blockIds == null || blockIds.isEmpty()) {
+            return new ResponseEntity<>("参数不能为空", HttpStatus.BAD_REQUEST);
+        }
+
+        log.info("接收到批量删除请求 -> 命名空间: {}, 块数量: {}", fileSystemName, blockIds.size());
+
+        // 调用 Service 层的批量删除方法
+        LocalDataService.BatchDeleteResult result = dataService.deleteBlocks(fileSystemName, blockIds);
+
+        log.info("批量删除完成 -> 命名空间: {}, 结果: {}", fileSystemName, result.toString());
+
+        if (result.getSuccessCount() > 0 && result.getErrorCount() == 0 && result.getInvalidParamCount() == 0) {
+            // 全部成功
+            return new ResponseEntity<>("OK", HttpStatus.OK);
+        } else if (result.getSuccessCount() > 0) {
+            // 部分成功
+            Map<String, Object> response = new HashMap<>();
+            response.put("message", "部分删除成功");
+            response.put("successCount", result.getSuccessCount());
+            response.put("failCount", result.getErrorCount() + result.getInvalidParamCount());
+            return ResponseEntity.status(HttpStatus.MULTI_STATUS).body(response.toString());
+        } else {
+            // 全部失败或没有有效操作
+            Map<String, Object> response = new HashMap<>();
+            response.put("message", "删除失败");
+            response.put("failCount", result.getErrorCount() + result.getInvalidParamCount());
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response.toString());
+        }
+    }
+
 
     /**
      * 关闭并退出DataServer进程。
