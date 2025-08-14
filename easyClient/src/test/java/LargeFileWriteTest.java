@@ -16,11 +16,11 @@ import java.util.stream.Collectors;
 public class LargeFileWriteTest {
 
     public static void main(String[] args) {
-        final String LOCAL_FILE_PATH = "D:/__easyHelper__/_- visual selection.svg"; // 例如: "C:/Users/YourUser/Downloads/some_video.mp4" 或 "/home/user/large_file.data"
+        final String LOCAL_FILE_PATH = "D:/node/node.exe"; // 例如: "C:/Users/YourUser/Downloads/some_video.mp4" 或 "/home/user/large_file.data"
         // -------------------------------------------------------------------------------
 
         // 目标文件在分布式文件系统中的路径
-        String remoteFilePath = "/demo-dir/my-uploaded-file1.svg";
+        String remoteFilePath = "/demo-dir/my-uploaded-filr16.svg";
 
         System.out.println("\n[Test Case: 从本地上传一个大文件]");
         System.out.println("  本地源文件: " + LOCAL_FILE_PATH);
@@ -48,6 +48,7 @@ public class LargeFileWriteTest {
                 // 4. 这是标准的 Java IO 复制文件的循环
                 while ((bytesRead = localIn.read(buffer)) != -1) {
                     // 将从本地文件读到的数据（`bytesRead` 个字节）写入远程输出流
+                    System.out.println(">>> 客户端诊断: 从本地读取了 " + bytesRead + " 字节");
                     remoteOut.write(buffer, 0, bytesRead);
                     totalBytesTransferred += bytesRead;
                 }

@@ -12,6 +12,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ThreadPoolExecutor;
 
 /**
  * DataServer 的主控制器，负责处理数据块的读、写、复制等请求。
@@ -43,6 +45,9 @@ public class DataController {
     return new ResponseEntity<>(HttpStatus.OK);
     }
 
+    @Resource
+    private ThreadPoolExecutor threadPoolExecutor;
+
     /**
      * 写入数据块（流式处理版本），并根据指令将数据转发给下一个副本节点。
      *
@@ -58,7 +63,7 @@ public class DataController {
             @RequestParam String blockId,
             @RequestParam(required = false) String replicaForwardTo,
             HttpServletRequest request) {
-
+        boolean isForwardingNeeded = replicaForwardTo != null && !replicaForwardTo.isEmpty();
         log.info("接收到【流式】写入请求 -> 命名空间: {}, 块ID: {}, 转发至: {}", fileSystemName, blockId, replicaForwardTo);
 
         PipedOutputStream pipedOutForLocal = new PipedOutputStream();
@@ -70,54 +75,74 @@ public class DataController {
             return new ResponseEntity<>("false", HttpStatus.INTERNAL_SERVER_ERROR);
         }
 
-        PipedOutputStream pipedOutForForward = new PipedOutputStream();
-        PipedInputStream pipedInForForward;
-        try {
-            pipedInForForward = new PipedInputStream(pipedOutForForward);
-        } catch (IOException e) {
-            log.error("创建网络转发管道失败", e);
-            try { pipedOutForLocal.close(); pipedInForLocal.close(); } catch (IOException ignored) {}
-            return new ResponseEntity<>("false", HttpStatus.INTERNAL_SERVER_ERROR);
+        PipedOutputStream pipedOutForForward = null;
+        PipedInputStream pipedInForForward =null;
+        if (isForwardingNeeded) {
+            try {
+                pipedOutForForward = new PipedOutputStream();
+                pipedInForForward = new PipedInputStream(pipedOutForForward);
+            } catch (IOException e) {
+                log.error("创建网络转发管道失败", e);
+                try { pipedOutForLocal.close(); pipedInForLocal.close(); } catch (IOException ignored) {}
+                return new ResponseEntity<>("false", HttpStatus.INTERNAL_SERVER_ERROR);
+            }
         }
 
         try {
             CompletableFuture<Boolean> localWriteFuture = CompletableFuture.supplyAsync(() -> {
-                log.debug("本地写入任务启动，等待数据 (命名空间: {})", fileSystemName);
+                log.info("本地写入任务启动，等待数据 (命名空间: {})", fileSystemName);
+                log.info("开始");
                 return dataService.writeBlock(fileSystemName, blockId, pipedInForLocal, -1);
-            });
+            },threadPoolExecutor);
 
             CompletableFuture<Boolean> forwardWriteFuture;
             if (replicaForwardTo != null && !replicaForwardTo.isEmpty()) {
+                final PipedInputStream finalPipedInForForward = pipedInForForward;
                 forwardWriteFuture = CompletableFuture.supplyAsync(() -> {
-                    log.debug("网络转发任务启动，等待数据 (命名空间: {})", fileSystemName);
-                    return forwardData(fileSystemName, blockId, pipedInForForward, -1, replicaForwardTo);
-                });
+                    log.info("网络转发任务启动，等待数据 (命名空间: {})", fileSystemName);
+                    return forwardData(fileSystemName, blockId, finalPipedInForForward , -1, replicaForwardTo);
+               } ,threadPoolExecutor);
             } else {
                 forwardWriteFuture = CompletableFuture.completedFuture(true);
             }
 
             try (InputStream requestInputStream = request.getInputStream()) {
-                byte[] buffer = new byte[8192];
+                byte[] buffer = new byte[64 * 1024];
                 int bytesRead;
+                long totalBytesProcessed = 0; // 新增一个计数器
+                int chunkCount = 0; // 新增块计数器
                 while ((bytesRead = requestInputStream.read(buffer)) != -1) {
+                    log.info("【生产者】准备向本地管道写入 {} 字节...", bytesRead);
                     pipedOutForLocal.write(buffer, 0, bytesRead);
-                    pipedOutForForward.write(buffer, 0, bytesRead);
+                    log.info("【生产者】成功向本地管道写入 {} 字节。", bytesRead);
+                    if (isForwardingNeeded) { // 只在需要转发时才写入转发管道
+                        pipedOutForForward.write(buffer, 0, bytesRead);
+                    }
+                    // 2. 更新计数器
+                    totalBytesProcessed += bytesRead;
+                    chunkCount++;
+
+                    // 3. 打印“脉搏”日志。这条日志每处理8KB数据就打印一次，
+                    //    如果它在持续出现，就证明数据正在流动！
+                    log.info("【数据流动】生产者：已处理第 {} 个数据块(64KB)，总计 {} 字节。", chunkCount, totalBytesProcessed);
                 }
-                log.debug("请求体数据读取并分发完毕。");
+                log.info("【数据流动】生产者：数据读取并分发完毕。总计 {} 字节。", totalBytesProcessed);
             } finally {
                 pipedOutForLocal.close();
-                pipedOutForForward.close();
+                if (isForwardingNeeded) { // 只在创建了转发管道时才关闭它
+                    pipedOutForForward.close();
+                }
             }
 
             CompletableFuture.allOf(localWriteFuture, forwardWriteFuture).join();
             boolean localWriteSuccess = localWriteFuture.get();
             boolean forwardSuccess = forwardWriteFuture.get();
-
+            log.info("localWriteSuccess:"+localWriteSuccess+",forwardSuccess:"+forwardSuccess);
             if (localWriteSuccess && forwardSuccess) {
                 log.info("块 {} 流式写入命名空间 {} 并成功转发。", blockId, fileSystemName);
                 return new ResponseEntity<>("true", HttpStatus.OK);
             } else {
-                log.error("块 {} 流式写入失败。本地写入: {}, 转发: {}", blockId, localWriteSuccess, forwardSuccess);
+                log.info("块 {} 流式写入失败。本地写入: {}, 转发: {}", blockId, localWriteSuccess, forwardSuccess);
                 dataService.deleteBlock(fileSystemName, blockId);
                 return new ResponseEntity<>("false", HttpStatus.INTERNAL_SERVER_ERROR);
             }
