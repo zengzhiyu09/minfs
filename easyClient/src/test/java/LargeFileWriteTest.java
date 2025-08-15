@@ -20,14 +20,14 @@ public class LargeFileWriteTest {
         // -------------------------------------------------------------------------------
 
         // 目标文件在分布式文件系统中的路径
-        String remoteFilePath = "/demo-dir/my-uploaded-filr16.svg";
+        String remoteFilePath = "/demo-dir1/my-uploaded-filr20.svg";
 
         System.out.println("\n[Test Case: 从本地上传一个大文件]");
         System.out.println("  本地源文件: " + LOCAL_FILE_PATH);
         System.out.println("  远程目标文件: " + remoteFilePath);
 
         // 1. 初始化模拟的文件系统
-        EFileSystem fs = new EFileSystem();
+        EFileSystem fs = new EFileSystem("temp");
 
         // 2. 使用 try-with-resources 同时管理本地输入流和远程输出流
         // 这样可以确保无论成功还是失败，两个流都会被自动关闭

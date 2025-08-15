@@ -55,6 +55,10 @@ public class FSOutputStream extends OutputStream {
      * 标记流是否已被用户关闭，用于防止在关闭后继续写入数据。
      */
     private boolean closed = false;
+    /**
+     * 记录已成功写入（并刷写到 DataServer）的总字节数。
+     */
+    private long totalBytesWritten = 0;
     private final String fileSystemName;
     private int flushCounter = 0;
 
@@ -149,10 +153,12 @@ public class FSOutputStream extends OutputStream {
             //    必须在 close() 时将它们作为最后一个块上传。
             log.info("【FSOutputStream】正在关闭流，准备刷写最后一个数据块...");
             flushBlock();
+            // 2. 计算文件的最终总大小
+            long finalSize = this.totalBytesWritten; // totalBytesWritten 记录了所有已刷写块的总大小
 
             // 2. 通知 MetaServer 文件写入已完成。
             //    这个请求可以让 MetaServer 精确地更新文件的最终大小、修改时间等元数据。
-            String closeFileUrl = metaServerUrl + "/close?path=" + filePath;
+            String closeFileUrl = metaServerUrl + "/write?path=" + filePath+ "&size=" + finalSize;;
             HttpClientUtil.doPostAndGetResponse(closeFileUrl, createApiHeaders(), null, -1);
 
             log.info("【FSOutputStream】文件 '{}' 的输出流已成功关闭。", filePath);
@@ -178,6 +184,7 @@ public class FSOutputStream extends OutputStream {
      * 这是整个类的核心和最复杂的逻辑。
      */
     private void flushBlock() throws IOException {
+        int currentBlockSize = buffer.size(); // 记录下当前块的实际大小
         flushCounter++; // 每次调用都增加计数
         log.info("【FSOutputStream】第 {} 次调用 flushBlock() 开始...", flushCounter);
         // 如果缓冲区是空的（比如连续调用两次flush），则无需任何操作
@@ -246,7 +253,7 @@ public class FSOutputStream extends OutputStream {
         }
 
         log.info("【管道写入】块 {} 写入流程已成功启动并收到最终确认。", blockId);
-
+        this.totalBytesWritten += currentBlockSize;
         // --- 步骤 4: 清空内存缓冲区，为接收下一个数据块做准备 ---
         buffer.reset();
     }
