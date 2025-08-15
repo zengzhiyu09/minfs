@@ -16,10 +16,10 @@ public class EFileSystemDemo {
         System.out.println("--- EFileSystem 功能演示开始 ---");
 
         // 使用 try-with-resources 语法，确保 EFileSystem 在结束时能被自动关闭
-        try (EFileSystem fs = new EFileSystem()) {
+        try (EFileSystem fs = new EFileSystem("temp")) {
             // 定义我们将要操作的路径
-            String dirPath = "/demo-dir";
-            String filePath = dirPath + "/demo-file7.txt";
+            String dirPath = "/demo-dir1";
+            String filePath = dirPath + "/demo-file8.txt";
            // --- 1. 获取集群信息 ---
             System.out.println("\n[1. 获取集群信息]");
             ClusterInfo clusterInfo = fs.getClusterInfo();
@@ -30,7 +30,7 @@ public class EFileSystemDemo {
                 return; // 如果连集群信息都获取不到，后续操作可能都无法进行
             }
 
-        /*   // --- 2. 创建目录 ---
+        /* // --- 2. 创建目录 ---
             System.out.println("\n[2. 创建目录: " + dirPath + "]");
             boolean mkdirSuccess = fs.mkdir(dirPath);
             System.out.println("  创建目录" + (mkdirSuccess ? "成功！" : "失败！"));*/
@@ -85,6 +85,7 @@ public class EFileSystemDemo {
             System.out.println("\n[7. 删除文件: " + filePath + "]");
             boolean deleteFileSuccess = fs.delete(filePath);
             System.out.println("  删除文件" + (deleteFileSuccess ? "成功！" : "失败！"));*/
+/*
 
           // --- 8. 删除目录 ---
             System.out.println("\n[8. 删除目录: " + dirPath + "]");
@@ -96,6 +97,7 @@ public class EFileSystemDemo {
             StatInfo deletedStat = fs.getFileStats(dirPath);
             System.out.println("  再次获取目录状态: " + (deletedStat == null ? "null (已删除)" : "未删除！"));
 
+*/
 
         } catch (Exception e) {
             System.err.println("\n在执行演示过程中发生严重错误！");

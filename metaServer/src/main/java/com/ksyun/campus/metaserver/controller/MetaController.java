@@ -12,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 对传入参数进行校验 错误默认返回404
@@ -170,6 +171,11 @@ public class MetaController {
         } else {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
         }
+    }
+    /*获取三副本分布信息*/
+    @RequestMapping("getCopiesInfo")
+public ResponseEntity<Map<String,List<String>>>getCopiesInfo() throws Exception {
+        return ResponseEntity.ok(metaService.getCopiesInfo());
     }
 
     /**

@@ -12,6 +12,7 @@ import org.springframework.web.client.RestTemplate;
 
 import javax.annotation.PostConstruct;
 import java.util.*;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -425,5 +426,21 @@ public class MetaService {
             log.error("commitWrite：持久化文件 {} 失败！", path);
             throw new RuntimeException("commitWrite：持久化文件 " + path + "失败！");
         }
+    }
+
+    public Map<String, List<String>> getCopiesInfo() throws Exception {
+       List<DataServerMsg>dataServerMsgList=getClusterInfo().getDataServer();
+       Map<String, List<String>>map=new HashMap<>();
+       for (DataServerMsg dataServerMsg:dataServerMsgList) {
+           String ip=dataServerMsg.getHost()+":"+dataServerMsg.getPort();
+           for(String block:dataServerMsg.getBlocks()){
+               List<String>list=map.getOrDefault(block,new ArrayList<>());
+               if(!list.contains(ip)){
+                   list.add(ip);
+               }
+               map.put(block,list);
+           }
+       }
+       return map;
     }
 }

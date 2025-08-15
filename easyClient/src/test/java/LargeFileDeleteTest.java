@@ -14,7 +14,7 @@ public class LargeFileDeleteTest {
 
     public static void main(String[] args) {
         // --- 目标文件和其父目录 ---
-        final String REMOTE_FILE_PATH = "/demo-dir/t.txt"; // 确保这个文件是之前写入测试创建的
+        final String REMOTE_FILE_PATH = "/demo-dir/r1.jar"; // 确保这个文件是之前写入测试创建的
         final String PARENT_DIR_PATH = "/demo-dir";
         // -------------------------------------------------------------------------------
 
