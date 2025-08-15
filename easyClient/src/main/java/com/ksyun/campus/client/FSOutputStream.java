@@ -152,7 +152,7 @@ public class FSOutputStream extends OutputStream {
 
             // 2. 通知 MetaServer 文件写入已完成。
             //    这个请求可以让 MetaServer 精确地更新文件的最终大小、修改时间等元数据。
-            String closeFileUrl = metaServerUrl + "/close?path=" + filePath;
+            String closeFileUrl = metaServerUrl + "/write?path=" + filePath;
             HttpClientUtil.doPostAndGetResponse(closeFileUrl, createApiHeaders(), null, -1);
 
             log.info("【FSOutputStream】文件 '{}' 的输出流已成功关闭。", filePath);

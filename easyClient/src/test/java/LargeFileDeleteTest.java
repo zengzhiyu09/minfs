@@ -14,7 +14,7 @@ public class LargeFileDeleteTest {
 
     public static void main(String[] args) {
         // --- 目标文件和其父目录 ---
-        final String REMOTE_FILE_PATH = "/demo-dir/my-uploaded-filr16.svg"; // 确保这个文件是之前写入测试创建的
+        final String REMOTE_FILE_PATH = "/demo-dir/t.txt"; // 确保这个文件是之前写入测试创建的
         final String PARENT_DIR_PATH = "/demo-dir";
         // -------------------------------------------------------------------------------
 
@@ -25,7 +25,7 @@ public class LargeFileDeleteTest {
         StatInfo initialStatInfo = null;
 
         try {
-            fs = new EFileSystem();
+            fs = new EFileSystem("mk");
 
             // --- 步骤 1: 删除前的状态检查 ---
             System.out.println("\n  [1. 删除前检查]");

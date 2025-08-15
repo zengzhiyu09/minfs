@@ -186,7 +186,6 @@ public class MetaService {
         // 检查命名空间是否存在，不存在则创建
         ensureFileSystemExists(fileSystemName);
         FileNode newNode = new FileNode(path);
-
         DirectoryNode parent = getParentNode(fileSystemName, path);
         String childName = getChildName(path);
         if (parent.getChildren().containsKey(childName)){
