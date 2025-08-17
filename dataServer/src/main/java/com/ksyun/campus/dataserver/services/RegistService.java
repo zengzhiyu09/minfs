@@ -46,6 +46,7 @@ public class RegistService implements ApplicationRunner {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static long totalSize = 0;
     private static int fileCount = 0;
+    private static List<String>blocks;
     private static  final long capacity =  1024 * 1024 * 1024L;
     /**
      * Spring Boot 应用启动后会自动调用此方法。
@@ -121,7 +122,7 @@ public class RegistService implements ApplicationRunner {
         statusMap.put("fileTotal", fileCount); // 初始时文件/块数为0
         statusMap.put("rack", rack);
         statusMap.put("zone", zone);
-
+        statusMap.put("blocks", blocks);
         return objectMapper.writeValueAsBytes(statusMap);
     }
 

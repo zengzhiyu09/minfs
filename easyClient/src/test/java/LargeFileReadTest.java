@@ -15,15 +15,15 @@ public class LargeFileReadTest {
 
     public static void main(String[] args) {
         // --- 请确保这两个路径与您的写入测试保持一致 ---
-        final String LOCAL_FILE_PATH = "D:/node/node.exe"; // 本地的、原始的参照文件
-        final String REMOTE_FILE_PATH = "/demo-dir/my-uploaded-filr16.svg"; // 在DFS中已存在的文件
+        final String LOCAL_FILE_PATH = "C:/Users/shc/Desktop/project/t.txt"; // 本地的、原始的参照文件
+        final String REMOTE_FILE_PATH = "/demo-dir/t.txt"; // 在DFS中已存在的文件
         // -------------------------------------------------------------------------------
 
         System.out.println("\n[Test Case: 从分布式文件系统下载一个大文件并校验]");
         System.out.println("  远程源文件: " + REMOTE_FILE_PATH);
         System.out.println("  本地参照文件: " + LOCAL_FILE_PATH);
 
-        EFileSystem fs = new EFileSystem();
+        EFileSystem fs = new EFileSystem("mk");
         String localFileHash = "";
         String remoteFileHash = "";
         boolean success = false;

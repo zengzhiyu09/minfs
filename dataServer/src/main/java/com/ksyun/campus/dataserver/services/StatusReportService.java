@@ -14,6 +14,8 @@ import org.springframework.stereotype.Service;
 import java.io.File;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 负责定期向 ZooKeeper 上报本 DataServer 实例的状态信息。
@@ -37,6 +39,7 @@ public class StatusReportService {
    private static long fileSize;
    private static int fileCount;
     private static  final long capacity =  1024 * 1024 * 1024L;
+    private static List<String> blocks;
 
     /**
      * 递归计算目录大小和文件数量
@@ -56,6 +59,7 @@ public class StatusReportService {
             // 如果是文件，累加大小和数量
             fileSize += file.length();
             fileCount++;
+            blocks.add(file.getName());
         }
     }
 
@@ -115,6 +119,7 @@ public class StatusReportService {
     private ServerStatus getCurrentStatus() throws UnknownHostException {
         fileSize=0;
         fileCount=0;
+        blocks=new ArrayList<>();
         String host = InetAddress.getLocalHost().getHostAddress();
         String port = environment.getProperty("server.port", "8001");
         String nodeName = (host + ":" + port).replace(":", "-");
@@ -126,7 +131,7 @@ public class StatusReportService {
         String zone = environment.getProperty("dataserver.zone", "zone-a");
 
         // 使用更新后的 totalBlockCount
-        return new ServerStatus(capacity, fileSize, fileCount, rack, zone);
+        return new ServerStatus(capacity, fileSize, fileCount, rack, zone, blocks);
     }
 
     @Data
@@ -136,13 +141,15 @@ public class StatusReportService {
         private final int fileTotal; // 这个字段现在代表的是“块”总数
         private final String rack;
         private final String zone;
+        private final List<String> blocks;
 
-        public ServerStatus(long capacity, long useCapacity, int fileTotal, String rack, String zone) {
+        public ServerStatus(long capacity, long useCapacity, int fileTotal, String rack, String zone, List<String> blocks) {
             this.capacity = capacity;
             this.useCapacity = useCapacity;
             this.fileTotal = fileTotal;
             this.rack = rack;
             this.zone = zone;
+            this.blocks = blocks;
         }
     }
 }

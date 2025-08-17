@@ -1,10 +1,17 @@
 package com.ksyun.campus.dataserver.domain;
+
+import lombok.Data;
+
+import java.util.List;
+
 /**
  * 封装了一个 DataServer 节点的详细信息。
  * 这个对象既用于在 ClusterInfo 中展示节点状态，
  * 也可能用于在返回数据块位置时指定具体的服务器。
  */
+@Data
 public class DataServerMsg {
+    private List<String>blocks;
     /**
      * DataServer 的主机名或IP地址。
      */
@@ -27,54 +34,4 @@ public class DataServerMsg {
      */
     private int useCapacity;
 
-    public String getHost() {
-        return host;
-    }
-
-    public void setHost(String host) {
-        this.host = host;
-    }
-
-    public int getPort() {
-        return port;
-    }
-
-    public void setPort(int port) {
-        this.port = port;
-    }
-
-    public int getFileTotal() {
-        return fileTotal;
-    }
-
-    public void setFileTotal(int fileTotal) {
-        this.fileTotal = fileTotal;
-    }
-
-    public int getCapacity() {
-        return capacity;
-    }
-
-    public void setCapacity(int capacity) {
-        this.capacity = capacity;
-    }
-
-    public int getUseCapacity() {
-        return useCapacity;
-    }
-
-    public void setUseCapacity(int useCapacity) {
-        this.useCapacity = useCapacity;
-    }
-
-    @Override
-    public String toString() {
-        return "DataServerMsg{" +
-                "host='" + host + '\'' +
-                ", port=" + port +
-                ", fileTotal=" + fileTotal +
-                ", capacity=" + capacity +
-                ", useCapacity=" + useCapacity +
-                '}';
-    }
 }
