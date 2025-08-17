@@ -1,7 +1,13 @@
 package com.ksyun.campus.client.domain;
+
+import lombok.Data;
+
+import java.util.List;
+
 /**
  * 封装了一个 MetaServer 节点的基本连接信息。
  */
+@Data
 public class MetaServerMsg{
     /**
      * MetaServer 的主机名或IP地址。
@@ -12,27 +18,4 @@ public class MetaServerMsg{
      */
     private int port;
 
-    public String getHost() {
-        return host;
-    }
-
-    public void setHost(String host) {
-        this.host = host;
-    }
-
-    public int getPort() {
-        return port;
-    }
-
-    public void setPort(int port) {
-        this.port = port;
-    }
-
-    @Override
-    public String toString() {
-        return "MetaServerMsg{" +
-                "host='" + host + '\'' +
-                ", port=" + port +
-                '}';
-    }
 }

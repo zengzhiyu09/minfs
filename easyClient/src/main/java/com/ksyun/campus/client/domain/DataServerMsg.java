@@ -2,6 +2,8 @@ package com.ksyun.campus.client.domain;
 
 import lombok.Data;
 
+import java.util.List;
+
 /**
  * 封装了一个 DataServer 节点的详细信息。
  * 这个对象既用于在 ClusterInfo 中展示节点状态，
@@ -9,6 +11,7 @@ import lombok.Data;
  */
 @Data
 public class DataServerMsg{
+    private List<String> blocks;
     private String zone;
     private String rack;
     /**
