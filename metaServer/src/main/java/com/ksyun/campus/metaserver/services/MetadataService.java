@@ -37,6 +37,7 @@ public class MetadataService {
      */
     public synchronized Map<String,INode> loadFileSystem() {
         List<String> list = fileSystemMapper.findAll();
+        log.info(list.toString());
         Map<String, INode> res = new HashMap<>();
         if(list.isEmpty()){
             // 文件系统为空，创建一个新的文件系统，并持久化根目录
@@ -97,6 +98,7 @@ public class MetadataService {
 
                 // 2. 再从 blocks 表加载所有数据块副本信息
                 List<Block> blocks = blockMapper.findAll(fileSystemName);
+                log.info(blocks.toString());
                 for (Block block : blocks) {
                     String filePath = block.getFilePath();
                     FileNode fileNode = (FileNode) pathMap.get(filePath);
@@ -104,12 +106,14 @@ public class MetadataService {
                         ReplicaData replica = new ReplicaData();
                         replica.id = block.getBlockId();
                         replica.dsNode = block.getDsNode();
+                        replica.path = filePath;
                         fileNode.getReplicaData().add(replica);
                     }
                 }
 
                 log.info("【持久化服务】从 SQLite 数据库恢复文件系统元数据完成。");
                 res.put(fileSystemName, root);
+                log.info(res.toString());
             } catch (Exception e) {
                 e.printStackTrace();
                 log.error("【持久化-加载】从数据库加载数据失败", e);

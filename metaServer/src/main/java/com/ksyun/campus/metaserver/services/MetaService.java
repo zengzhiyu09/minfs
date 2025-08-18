@@ -137,6 +137,9 @@ public class MetaService {
     }
     private INode findNode(String fileSystemName, String path) {
         INode root = fileSystemRoots.get(fileSystemName);
+        log.info("fileSystemName:{}, path:{}", fileSystemName, path);
+        log.info("fileSystemRoots:{}", fileSystemRoots);
+        log.info("root:{}", root.toString());
         if (root == null || path == null) return null;
         if (path.equals("/")) return root;
         String[] parts = path.split("/");
@@ -174,6 +177,9 @@ public class MetaService {
     //---核心功能 对应controller的操作
     public StatInfo getStatus(String fileSystemName, String path) {
         INode node = findNode(fileSystemName, path);
+        if (node != null) {
+            log.info("nodeInfo{}", ((FileNode) node).toStatInfo());
+        }
         if (node instanceof FileNode) return ((FileNode) node).toStatInfo();
         if (node instanceof DirectoryNode) return ((DirectoryNode) node).toStatInfo();
         return null;
@@ -372,7 +378,7 @@ public class MetaService {
             ReplicaData replica = new ReplicaData();
             replica.id = blockId;
             replica.dsNode = dsAddress;
-            replica.path = "/data/" + blockId;//？好像没什么用
+            replica.path = path;//？好像没什么用
             newReplicas.add(replica);
         }
         if (!metadataService.saveBlocks(fileSystem, path, newReplicas)) {
@@ -438,6 +444,76 @@ public class MetaService {
         }
         return map;
     }
+
+    /**
+     * 从 fileSystemRoots (逻辑视图) 构建出 Block -> Locations 的映射
+     */
+    public Map<String, Set<String>> buildLogicalBlockView(Map<String, INode> roots) {
+        Map<String, Set<String>> blockView = new HashMap<>();
+        List<FileNode> allFiles = new ArrayList<>();
+        // 递归遍历所有文件节点
+        for (INode rootNode : roots.values()) {
+            collectFilesRecursively(rootNode, allFiles);
+        }
+        // 从文件节点中提取块信息
+        for (FileNode file : allFiles) {
+            for (ReplicaData replica : file.getReplicaData()) {
+                blockView.computeIfAbsent(replica.id, k -> new HashSet<>()).add(replica.dsNode);
+            }
+        }
+        return blockView;
+    }
+
+    public void collectFilesRecursively(INode node, List<FileNode> fileList) {
+        if (node instanceof FileNode) {
+            fileList.add((FileNode) node);
+        } else if (node instanceof DirectoryNode) {
+            for (INode child : ((DirectoryNode) node).getChildren().values()) {
+                collectFilesRecursively(child, fileList);
+            }
+        }
+    }
+
+    /**
+     * 根据块ID，在逻辑视图中反向查找它所属的文件节点
+     */
+    public FileNodeContext findFileNodeForBlock(String blockId) {
+        // 为了效率，我们可以先构建一个所有文件的列表
+        List<FileNode> allFiles = new ArrayList<>();
+        for (INode rootNode : this.fileSystemRoots.values()) {
+            collectFilesRecursively(rootNode, allFiles);
+        }
+
+        for (FileNode file : allFiles) {
+            for (ReplicaData replica : file.getReplicaData()) {
+                if (replica.id.equals(blockId)) {
+                    String fsName = getFileSystemNameForNode(file);
+                    return new FileNodeContext(file, fsName);
+                }
+            }
+        }
+        return null;
+    }
+
+    public String getFileSystemNameForNode(INode targetNode) {
+        for (Map.Entry<String, INode> entry : this.fileSystemRoots.entrySet()) {
+            if (isDescendant(entry.getValue(), targetNode)) {
+                return entry.getKey();
+            }
+        }
+        return "default"; // 备用名称
+    }
+
+    public boolean isDescendant(INode parent, INode potentialChild) {
+        if (parent == potentialChild) return true;
+        if (parent instanceof DirectoryNode) {
+            for (INode child : ((DirectoryNode) parent).getChildren().values()) {
+                if (isDescendant(child, potentialChild)) return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * [Fsck专用] 选择指定数量的目标DataServer用于副本恢复。
      * 同样采用基于剩余容量的【加权随机选择】策略，并增加了排除已有节点的功能。
@@ -530,4 +606,70 @@ public class MetaService {
         return selected;
     }
 
+
+    public void updateLogicalViewForNewReplica(FileNode fileNode,String fsName,String blockId, String newLocation) {
+        ReplicaData newReplica = new ReplicaData();
+        newReplica.id = blockId;
+        newReplica.dsNode = newLocation;
+        newReplica.path = fileNode.getPath();
+        // 1. 持久化到数据库
+        if (!metadataService.saveBlocks(fsName, fileNode.getPath(), Collections.singletonList(newReplica))) {
+            log.error("严重错误：持久化新副本位置 {} (块 {}) 失败！逻辑视图与物理视图可能暂时不一致。", newLocation, blockId);
+            return;
+        }
+        // 2. 更新内存视图
+        fileNode.getReplicaData().add(newReplica);
+        log.info("新副本数据：{}", newReplica);
+        log.info("逻辑视图已更新：为块 {} 添加了新副本位置 {}", blockId, newLocation);
+    }
+
+    public void updateLogicalViewForRemovedReplica(FileNode fileNode,String fsName ,String blockId, String locationToRemove) {
+        // 1. 持久化到数据库
+        if (!metadataService.deleteSingleBlockReplica( fsName,blockId,locationToRemove)) {
+            log.error("严重错误：从数据库删除副本位置 {} (块 {}) 失败！逻辑视图与物理视图可能暂时不一致。", locationToRemove, blockId);
+            return;
+        }
+        // 2. 更新内存视图
+        fileNode.getReplicaData().removeIf(r -> r.id.equals(blockId) && r.dsNode.equals(locationToRemove));
+        log.info("逻辑视图已更新：为块 {} 删除了副本位置 {}", blockId, locationToRemove);
+    }
+
+
+    /**
+     * 从元数据中移除一个副本位置。
+     * 它现在直接接收 FileNode 对象和 fsName，职责更纯粹：执行更新。
+     *
+     * @param fileNode         要修改的内存中的文件节点对象引用
+     * @param fsName           该文件所属的文件系统名
+     * @param blockId          块ID
+     * @param locationToRemove 要移除的副本位置 "ip:port"
+     */
+    public synchronized void removeBlockReplicaLocation(FileNode fileNode, String fsName, String blockId, String locationToRemove) {
+        if (fileNode == null || fsName == null) {
+            log.error("removeBlockReplicaLocation 调用参数错误，fileNode 或 fsName 为 null。");
+            return;
+        }
+
+        // 步骤 1: 检查副本是否真的存在于内存中，以实现幂等性。
+        boolean wasPresentInMemory = fileNode.getReplicaData().stream()
+                .anyMatch(r -> r.id.equals(blockId) && r.dsNode.equals(locationToRemove));
+
+        if (!wasPresentInMemory) {
+            log.trace("副本 {}@{} 在内存元数据中本就不存在，无需移除。", blockId, locationToRemove);
+            return;
+        }
+
+        // 步骤 2: 【持久化优先】先更新数据库。
+        if (!metadataService.deleteSingleBlockReplica(fsName, blockId, locationToRemove)) {
+            log.error("严重错误：从数据库删除副本位置 {} (块 {}) 失败！", locationToRemove, blockId);
+            return;
+        }
+
+        // 步骤 3: 【更新内存】持久化成功后，再安全地更新内存视图。
+        boolean removedFromMemory = fileNode.getReplicaData().removeIf(r -> r.id.equals(blockId) && r.dsNode.equals(locationToRemove));
+        if (removedFromMemory) {
+            log.info("逻辑视图（内存和数据库）已更新：为块 {} 删除了副本位置 {}", blockId, locationToRemove);
+        }
+
+    }
 }

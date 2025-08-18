@@ -20,7 +20,7 @@ public class LargeFileWriteTest {
         // -------------------------------------------------------------------------------
 
         // 目标文件在分布式文件系统中的路径
-        String remoteFilePath = "/r11.jar";
+        String remoteFilePath = "/r11234.jar";
 
         System.out.println("\n[Test Case: 从本地上传一个大文件]");
         System.out.println("  本地源文件: " + LOCAL_FILE_PATH);
