@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ksyun.campus.metaserver.domain.*;
 import com.ksyun.campus.metaserver.util.HttpClientUtil;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.curator.framework.CuratorFramework;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,7 +13,6 @@ import org.springframework.web.client.RestTemplate;
 
 import javax.annotation.PostConstruct;
 import java.util.*;
-import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -31,6 +31,7 @@ public class MetaService {
     private static final Random RANDOM = new Random();
     @Autowired
     private MetadataService metadataService;
+    @Getter
     private final Map<String, INode> fileSystemRoots = new ConcurrentHashMap<>();
     /**
      * 服务初始化，由Spring在Bean创建后调用。
@@ -42,8 +43,6 @@ public class MetaService {
         fileSystemRoots.putAll(loadedRoot);
         log.info("【MetaService】已从持久化存储中恢复元数据。");
 
-
-
     }
 
     /**
@@ -54,11 +53,7 @@ public class MetaService {
     public List<String> pickThreeDataServers() throws Exception {
         List<DataServerMsg> allServers = new ArrayList<>();
         List<String> childNodes = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
-       for(String childNode : childNodes){
-           String url = "http://" + childNode + "/update";
-           restTemplate.getForObject(url, String.class);
-     }
-     childNodes = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
+        childNodes = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
 
         for (String childNode : childNodes) {
             String nodePath = DATA_SERVER_REGISTRY_PATH + "/" + childNode;
@@ -183,10 +178,11 @@ public class MetaService {
         if (node instanceof DirectoryNode) return ((DirectoryNode) node).toStatInfo();
         return null;
     }
-    public void createFile(String fileSystemName, String path) {
+    public synchronized void createFile(String fileSystemName, String path) {
         // 检查命名空间是否存在，不存在则创建
         ensureFileSystemExists(fileSystemName);
         FileNode newNode = new FileNode(path);
+
         DirectoryNode parent = getParentNode(fileSystemName, path);
         String childName = getChildName(path);
         if (parent.getChildren().containsKey(childName)){
@@ -199,7 +195,7 @@ public class MetaService {
     }
 
     //创建文件夹（和createFile实现基本一样）
-    public void mkdir(String fileSystemName, String path) {
+    public synchronized void mkdir(String fileSystemName, String path) {
         // 检查命名空间是否存在，不存在则创建
         ensureFileSystemExists(fileSystemName);
         DirectoryNode newNode = new DirectoryNode(path);
@@ -212,7 +208,7 @@ public class MetaService {
         parent.getChildren().put(childName, newNode);
         log.info("成功创建目录并持久化: {}", path);
     }
-    public void delete(String fileSystemName, String path) {
+    public synchronized void delete(String fileSystemName, String path) {
         //删除文件
         DirectoryNode parent = getParentNode(fileSystemName, path);
         String childName = getChildName(path);
@@ -238,7 +234,7 @@ public class MetaService {
         log.info("成功删除路径并持久化: {}", path);
     }
 
-    private void dfsDelete(String fileSystemName, DirectoryNode dirNode) {
+    private synchronized void dfsDelete(String fileSystemName, DirectoryNode dirNode) {
         // 创建子节点名称列表副本，避免在遍历时修改集合
         List<String> childNames = new ArrayList<>(dirNode.getChildren().keySet());
 
@@ -264,7 +260,7 @@ public class MetaService {
      * @param fileSystemName 文件系统名称
      * @param fileNode 文件节点
      */
-    private void deleteDataBlocks(String fileSystemName, FileNode fileNode) {
+    private synchronized void deleteDataBlocks(String fileSystemName, FileNode fileNode) {
         List<ReplicaData> replicas = fileNode.getReplicaData();
         if (replicas == null || replicas.isEmpty()) {
             log.info("文件 {} 没有数据块需要删除", fileNode.getPath());
@@ -353,7 +349,7 @@ public class MetaService {
     clusterInfo.setMasterMetaServer(masterMetaServerMsg);
     return clusterInfo;
     }
-    public List<ReplicaData> addBlock(String fileSystem, String path) throws Exception {
+    public synchronized List<ReplicaData> addBlock(String fileSystem, String path) throws Exception {
         INode node = findNode(fileSystem, path);
         if (!(node instanceof FileNode)) {
             throw new IllegalArgumentException("addBlock失败：路径 " + path + " 不是一个文件。");
@@ -427,20 +423,111 @@ public class MetaService {
             throw new RuntimeException("commitWrite：持久化文件 " + path + "失败！");
         }
     }
-
     public Map<String, List<String>> getCopiesInfo() throws Exception {
-       List<DataServerMsg>dataServerMsgList=getClusterInfo().getDataServer();
-       Map<String, List<String>>map=new HashMap<>();
-       for (DataServerMsg dataServerMsg:dataServerMsgList) {
-           String ip=dataServerMsg.getHost()+":"+dataServerMsg.getPort();
-           for(String block:dataServerMsg.getBlocks()){
-               List<String>list=map.getOrDefault(block,new ArrayList<>());
-               if(!list.contains(ip)){
-                   list.add(ip);
-               }
-               map.put(block,list);
-           }
-       }
-       return map;
+        List<DataServerMsg>dataServerMsgList=getClusterInfo().getDataServer();
+        Map<String, List<String>>map=new HashMap<>();
+        for (DataServerMsg dataServerMsg:dataServerMsgList) {
+            String ip=dataServerMsg.getHost()+":"+dataServerMsg.getPort();
+            for(String block:dataServerMsg.getBlocks()){
+                List<String>list=map.getOrDefault(block,new ArrayList<>());
+                if(!list.contains(ip)){
+                    list.add(ip);
+                }
+                map.put(block,list);
+            }
+        }
+        return map;
     }
+    /**
+     * [Fsck专用] 选择指定数量的目标DataServer用于副本恢复。
+     * 同样采用基于剩余容量的【加权随机选择】策略，并增加了排除已有节点的功能。
+     * @param replicasToCreate  需要选择的目标节点数量。
+     * @param existingLocations 已有副本的数据节点地址列表，这些节点将被排除在候选之外。
+     * @return 选出的目标数据节点地址列表，格式为 "ip:port"。返回的列表大小可能小于 replicasToCreate。
+     * @throws Exception 如果从ZooKeeper获取信息失败或发生解析错误。
+     */
+    public List<String> selectTargetDataServers(int replicasToCreate, List<String> existingLocations) throws Exception {
+        if (replicasToCreate <= 0) {
+            return Collections.emptyList();
+        }
+        List<DataServerMsg> allServers = new ArrayList<>();
+        List<String> childNodes = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
+        for (String childNode : childNodes) {
+            String nodePath = DATA_SERVER_REGISTRY_PATH + "/" + childNode;
+            byte[] data = client.getData().forPath(nodePath);
+            Map<String, Object> dataMap = objectMapper.readValue(data, new TypeReference<Map<String, Object>>() {});
+            DataServerMsg serverInfo = new DataServerMsg();
+            serverInfo.setCapacity(((Number) dataMap.get("capacity")).longValue());
+            serverInfo.setUseCapacity(((Number) dataMap.get("useCapacity")).longValue());
+            serverInfo.setFileTotal(((Number) dataMap.get("fileTotal")).intValue());
+            String[] hostAndPort = childNode.split(":");
+            serverInfo.setHost(hostAndPort[0]);
+            serverInfo.setPort(Integer.parseInt(hostAndPort[1]));
+            allServers.add(serverInfo);
+        }
+        Set<String> excludeSet = new HashSet<>(existingLocations);
+        List<DataServerMsg> candidates = allServers.stream()
+                .filter(server -> (server.getCapacity() - server.getUseCapacity()) > 0)
+                .filter(server -> !excludeSet.contains(server.getHost() + ":" + server.getPort()))
+                .collect(Collectors.toList());
+        if (candidates.size() < replicasToCreate) {
+            log.warn("可用的新DataServer实例不足{}个，当前可用: {}。将返回所有可用的节点。", replicasToCreate, candidates.size());
+            return candidates.stream()
+                    .map(s -> s.getHost() + ":" + s.getPort())
+                    .collect(Collectors.toList());
+        }
+        List<String> selected = new ArrayList<>(replicasToCreate);
+        // 创建一个可修改的副本进行选择
+        List<DataServerMsg> selectionPool = new ArrayList<>(candidates);
+        for (int i = 0; i < replicasToCreate; i++) {
+            // 检查选择池是否为空，防止在选择过程中池子被耗尽
+            if (selectionPool.isEmpty()) {
+                log.warn("候选池已耗尽，无法选满 {} 个节点。", replicasToCreate);
+                break;
+            }
+
+            long totalWeight = selectionPool.stream()
+                    .mapToLong(server -> server.getCapacity() - server.getUseCapacity())
+                    .sum();
+            if (totalWeight <= 0) {
+                log.warn("候选池的总剩余容量为0，无法继续选择。");
+                break;
+            }
+
+            // (与 pickThreeDataServers 完全相同的随机数生成逻辑)
+            long random;
+            if (totalWeight <= Integer.MAX_VALUE) {
+                random = RANDOM.nextInt((int) totalWeight);
+            } else {
+                random = (long) (RANDOM.nextDouble() * totalWeight);
+            }
+            long cumulativeWeight = 0;
+            DataServerMsg chosen = null;
+            for (DataServerMsg server : selectionPool) {
+                long remaining = server.getCapacity() - server.getUseCapacity();
+                cumulativeWeight += remaining;
+                if (cumulativeWeight > random) {
+                    chosen = server;
+                    break;
+                }
+            }
+            // 兜底逻辑：在 pickThreeDataServers 中，如果 chosen 为 null 会抛出 NullPointerException
+            // 这里我们做得更健壮一些
+            if (chosen == null && !selectionPool.isEmpty()) {
+                chosen = selectionPool.get(selectionPool.size() - 1);
+            }
+
+            if (chosen != null) {
+                String ipPort = chosen.getHost() + ":" + chosen.getPort();
+                selected.add(ipPort);
+                selectionPool.remove(chosen); // 从选择池中移除，确保不会被重复选中
+
+                log.info("为副本恢复选中的DataServer节点: {}，剩余容量: {}字节",
+                        ipPort, (chosen.getCapacity() - chosen.getUseCapacity()));
+            }
+        }
+
+        return selected;
+    }
+
 }

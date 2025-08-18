@@ -2,6 +2,9 @@ package com.ksyun.campus.metaserver.domain;
 
 
 
+import lombok.Getter;
+import lombok.Setter;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -10,6 +13,8 @@ import java.util.List;
  * 代表文件系统中的一个文件节点。
  * 它实现了 INode 接口，并包含了文件特有的属性。
  */
+@Getter
+@Setter
 public class FileNode implements INode {
 
     /**
@@ -59,40 +64,5 @@ public class FileNode implements INode {
         // 返回列表的拷贝，防止外部调用者修改内部状态，保证线程安全
         statInfo.setReplicaData(new ArrayList<>(replicaData));
         return statInfo;
-    }
-
-    // --- 标准的 Getters 和 Setters ---
-
-    @Override
-    public String getPath() {
-        return path;
-    }
-
-    public long getSize() {
-        return size;
-    }
-
-    public void setSize(long size) {
-        this.size = size;
-    }
-
-    public long getMtime() {
-        return mtime;
-    }
-
-    public void setMtime(long mtime) {
-        this.mtime = mtime;
-    }
-
-    public List<ReplicaData> getReplicaData() {
-        return replicaData;
-    }
-
-    public String getFileUUID() {
-        return fileUUID;
-    }
-
-    public void setFileUUID(String fileUUID) {
-        this.fileUUID = fileUUID;
     }
 }

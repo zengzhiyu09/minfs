@@ -65,9 +65,9 @@ public class StatusReportService {
 
     /**
      * 定时任务，每分钟执行一次。
-     * fixedRate = 60000 毫秒 = 1 分钟
+     * fixedRate = 30000 毫秒 = 30s
      */
-    @Scheduled(fixedRate = 60000)
+    @Scheduled(fixedRate = 30000)
     public void reportStatus() {
         try {
             // 如果节点路径还未初始化，先进行初始化
@@ -135,7 +135,7 @@ public class StatusReportService {
     }
 
     @Data
-    private static class ServerStatus {
+    public static class ServerStatus {
         private final long capacity;
         private final long useCapacity;
         private final int fileTotal; // 这个字段现在代表的是“块”总数
@@ -152,4 +152,41 @@ public class StatusReportService {
             this.blocks = blocks;
         }
     }
+
+    /**
+     * 核心的状态扫描与上报逻辑。
+     * 这个方法现在是 public 的，可以被 Controller 调用以实现实时刷新。
+     * @return 返回本次上报的状态对象，方便调用者获取信息；如果失败则返回 null。
+     */
+    public ServerStatus triggerReport() {
+        try {
+            if (myNodePath == null) {
+                initializeNodePath();
+            }
+            if (myNodePath == null) {
+                log.warn("【状态上报】无法确定ZK节点路径，跳过本次状态上报。");
+                return null;
+            }
+
+            // 1. 获取当前状态信息
+            ServerStatus status = getCurrentStatus();
+            if (status == null) {
+                log.error("【状态上报】获取当前服务器状态失败。");
+                return null;
+            }
+            byte[] statusData = objectMapper.writeValueAsBytes(status);
+
+            // 2. 更新 ZooKeeper 节点上的数据
+            ZooKeeper zk = zkUtil.getZooKeeper();
+            zk.setData(myNodePath, statusData, -1);
+
+            log.info("【状态上报】成功向 ZK 节点 {} 上报最新状态，共 {} 个块。", myNodePath, status.getBlocks().size());
+            return status; // 返回成功的状态对象
+
+        } catch (Exception e) {
+            log.error("【状态上报】执行状态上报至 ZooKeeper 失败！", e);
+            return null; // 发生异常时返回 null
+        }
+    }
+
 }

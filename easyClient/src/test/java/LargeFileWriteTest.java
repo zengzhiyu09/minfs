@@ -16,11 +16,11 @@ import java.util.stream.Collectors;
 public class LargeFileWriteTest {
 
     public static void main(String[] args) {
-        final String LOCAL_FILE_PATH ="D:/rocketmq-dashboard-2.0.0.jar"; // 例如: "C:/Users/YourUser/Downloads/some_video.mp4" 或 "/home/user/large_file.data"
+        final String LOCAL_FILE_PATH ="D:/node/node.exe"; // 例如: "C:/Users/YourUser/Downloads/some_video.mp4" 或 "/home/user/large_file.data"
         // -------------------------------------------------------------------------------
 
         // 目标文件在分布式文件系统中的路径
-        String remoteFilePath = "/demo-dir/r1.jar";
+        String remoteFilePath = "/r11.jar";
 
         System.out.println("\n[Test Case: 从本地上传一个大文件]");
         System.out.println("  本地源文件: " + LOCAL_FILE_PATH);

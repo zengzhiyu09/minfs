@@ -227,6 +227,30 @@ public class MetadataService {
         }
     }
 
+    /**
+     * 从持久化存储中删除一个数据块的单个副本记录。
+     * @param fsName 副本所属的文件系统名称
+     * @param blockId 块的ID
+     * @param locationToRemove 要删除的副本所在的DataServer地址 ("host:port")
+     * @return 如果删除成功或记录本就不存在，返回 true
+     */
+    public synchronized boolean deleteSingleBlockReplica(String fsName, String blockId, String locationToRemove) {
+        try {
+            int rowsAffected = blockMapper.deleteSingle(fsName, blockId, locationToRemove);
+            if (rowsAffected > 0) {
+                log.info("【持久化-删副本】成功从数据库中删除了副本记录: fsName={}, blockId={}, dsNode={}",
+                        fsName, blockId, locationToRemove);
+            } else {
+                log.warn("【持久化-删副本】尝试删除副本记录时未找到匹配项: fsName={}, blockId={}, dsNode={}",
+                        fsName, blockId, locationToRemove);
+            }
+            return true;
+        } catch (Exception e) {
+            log.error("【持久化-删副本】从数据库删除副本记录失败: fsName={}, blockId={}, dsNode={}",
+                    fsName, blockId, locationToRemove, e);
+            throw new RuntimeException("删除单个副本记录失败", e);
+        }
+    }
     public boolean existsFileSystem(String fileSystemName) {
         try {
             return fileSystemMapper.exists(fileSystemName) > 0;
