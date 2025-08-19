@@ -177,9 +177,6 @@ public class MetaService {
     //---核心功能 对应controller的操作
     public StatInfo getStatus(String fileSystemName, String path) {
         INode node = findNode(fileSystemName, path);
-        if (node != null) {
-            log.info("nodeInfo{}", ((FileNode) node).toStatInfo());
-        }
         if (node instanceof FileNode) return ((FileNode) node).toStatInfo();
         if (node instanceof DirectoryNode) return ((DirectoryNode) node).toStatInfo();
         return null;
