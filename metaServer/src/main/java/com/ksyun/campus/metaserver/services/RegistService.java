@@ -140,6 +140,7 @@ public class RegistService implements ApplicationRunner {
                     .withMode(CreateMode.EPHEMERAL) // 必须是临时的！
                     .forPath(myMasterNodePath);
             log.info("作为Leader，已成功在 {} 下创建主节点宣告 {}", MASTER_PARENT_PATH, myMasterNodePath);
+            metaService.init();
         } catch (Exception e) {
             log.error("作为Leader，创建主节点宣告 {} 失败！可能存在竞争，将放弃Leader身份并重新选举。", myMasterNodePath, e);
             isLeader.set(false);

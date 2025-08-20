@@ -57,39 +57,39 @@ for PORT in 9000 9001 9002 9003; do
 done
 
 # 使用 jps 的备用方法
-echo "检查是否有残留的Java进程..."
-
-if command -v jps &> /dev/null; then
-    # 查找metaServer相关进程
-    META_PIDS=$(jps -v | grep -i metaServer | awk '{print $1}')
-    if [ -n "$META_PIDS" ]; then
-        echo "发现残留的metaServer进程，PID: $META_PIDS"
-        for PID in $META_PIDS; do
-            kill -9 $PID 2>/dev/null
-            if [ $? -eq 0 ]; then
-                echo "已停止metaServer进程 (PID: $PID)"
-            else
-                echo "停止metaServer进程失败 (PID: $PID)"
-            fi
-        done
-    fi
-
-    # 查找dataServer相关进程
-    DATA_PIDS=$(jps -v | grep -i dataServer | awk '{print $1}')
-    if [ -n "$DATA_PIDS" ]; then
-        echo "发现残留的dataServer进程，PID: $DATA_PIDS"
-        for PID in $DATA_PIDS; do
-            kill -9 $PID 2>/dev/null
-            if [ $? -eq 0 ]; then
-                echo "已停止dataServer进程 (PID: $PID)"
-            else
-                echo "停止dataServer进程失败 (PID: $PID)"
-            fi
-        done
-    fi
-else
-    echo "jps 命令不可用，跳过Java进程查找"
-fi
+#echo "检查是否有残留的Java进程..."
+#
+#if command -v jps &> /dev/null; then
+#    # 查找metaServer相关进程
+#    META_PIDS=$(jps -v | grep -i metaServer | awk '{print $1}')
+#    if [ -n "$META_PIDS" ]; then
+#        echo "发现残留的metaServer进程，PID: $META_PIDS"
+#        for PID in $META_PIDS; do
+#            kill -9 $PID 2>/dev/null
+#            if [ $? -eq 0 ]; then
+#                echo "已停止metaServer进程 (PID: $PID)"
+#            else
+#                echo "停止metaServer进程失败 (PID: $PID)"
+#            fi
+#        done
+#    fi
+#
+#    # 查找dataServer相关进程
+#    DATA_PIDS=$(jps -v | grep -i dataServer | awk '{print $1}')
+#    if [ -n "$DATA_PIDS" ]; then
+#        echo "发现残留的dataServer进程，PID: $DATA_PIDS"
+#        for PID in $DATA_PIDS; do
+#            kill -9 $PID 2>/dev/null
+#            if [ $? -eq 0 ]; then
+#                echo "已停止dataServer进程 (PID: $PID)"
+#            else
+#                echo "停止dataServer进程失败 (PID: $PID)"
+#            fi
+#        done
+#    fi
+#else
+#    echo "jps 命令不可用，跳过Java进程查找"
+#fi
 
 echo "所有服务已停止"
 read -p "按回车键继续..."

@@ -32,7 +32,7 @@ echo "启动3个metaServer..."
 for i in {0..2}; do
     PORT=$((8000 + i))
     echo "启动metaServer on port $PORT..."
-    java -Dserver.port=$PORT -Dlog.path="$LOG_DIR_M" -jar "$WORK_DIR/../metaServer/metaServer-1.0.jar" &
+    nohup java -Dserver.port=$PORT -Dlog.path="$LOG_DIR_M" -jar "$WORK_DIR/../metaServer/metaServer-1.0.jar" > "$LOG_DIR_M/metaServer-$PORT.nohup.out" 2>&1&
 done
 
 # 启动4个dataServer
@@ -40,7 +40,7 @@ echo "启动4个dataServer..."
 for i in {0..3}; do
     PORT=$((9000 + i))
     echo "启动dataServer on port $PORT..."
-    java -Dserver.port=$PORT -Dlog.path="$LOG_DIR_D" -jar "$WORK_DIR/../dataServer/dataServer-1.0.jar" &
+    nohup java -Dserver.port=$PORT -Dlog.path="$LOG_DIR_D" -jar "$WORK_DIR/../dataServer/dataServer-1.0.jar"  > "$LOG_DIR_D/dataServer-$PORT.nohup.out" 2>&1 &
 done
 
 echo "所有服务启动完成"

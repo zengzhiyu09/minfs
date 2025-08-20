@@ -56,7 +56,7 @@ if [ $? -eq 0 ]; then
 
     # 创建数据库目录并初始化数据库
     echo "初始化SQLite数据库..."
-    DB_DIR="D:/data/minfs/metaserver"
+    DB_DIR="/data/minfs/metaserver"
     mkdir -p "$DB_DIR"
 
     # 检查 sqlite3 命令是否可用
