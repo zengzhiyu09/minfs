@@ -2,7 +2,7 @@ server:
   port: 8000
 spring:
   profiles:
-    active: prod  #开发环境
+    active: dev  #开发环境
   task:
     execution:
       pool:
@@ -21,7 +21,3 @@ mybatis:
 logging:
   level:
     com.ksyun.campus.metaserver: info
-replication:
-  port:
-    offset: 50
-  path: ${sqlite.path}

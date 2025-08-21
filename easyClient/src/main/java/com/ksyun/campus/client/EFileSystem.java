@@ -7,10 +7,11 @@ import com.ksyun.campus.client.domain.FileType;
 import com.ksyun.campus.client.domain.StatInfo;
 import com.ksyun.campus.client.util.HttpClientUtil;
 import com.ksyun.campus.client.util.ZkUtil;
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.IOException;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,8 @@ import java.util.Map;
  * 封装了与后端服务（MetaServer, DataServer）的交互细节，
  */
 @Slf4j
+@Setter
+@Getter
 public class EFileSystem extends FileSystem implements AutoCloseable {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -37,7 +40,9 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
         this.defaultFileSystemName = fileSystemName;
     }
     // --- 公共 API 方法 ---
-
+    public void setDefaultFileSystemName(String fileSystemName) {
+        this.defaultFileSystemName = fileSystemName;
+    }
 
     public FSInputStream open(String path) throws Exception {
         return executeWithRetry(metaServerUrl -> {
@@ -145,6 +150,30 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
         }
         return objectMapper.readValue(response.getBody(), ClusterInfo.class);
     }
+    public Map<String, List<String>> getCopiesInfo() throws Exception {
+        log.info("正在获取副本信息...");
+        String metaServerUrl = getMetaServerUrl();
+        if (metaServerUrl == null) return null;
+
+        String url = metaServerUrl + "/getCopiesInfo";
+        HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doGetAndGetResponse(url, createApiHeaders());
+
+        if (!response.isSuccess()) {
+            log.error("获取副本信息失败：MetaServer 返回错误 (状态码: {})", response.getStatusCode());
+            return null;
+        }
+
+        try {
+            // 使用 TypeReference 明确指定泛型类型 Map<String, List<String>>
+            return objectMapper.readValue(
+                    response.getBody(),
+                    new TypeReference<Map<String, List<String>>>() {}
+            );
+        } catch (Exception e) {
+            log.error("反序列化副本信息失败", e); // 建议添加日志，便于排查问题
+            return null;
+        }
+    }
 
 
     // --- 核心执行模板 ---
@@ -237,6 +266,7 @@ public class EFileSystem extends FileSystem implements AutoCloseable {
         return statusCode >= 400 && statusCode < 500;
     }
 
+    @Override
     public void close() {
         log.info("【EFileSystem】实例正在关闭...");
         // ZkUtil 和 HttpClientUtil 通常有自己的关闭钩子，这里无需显式调用。
