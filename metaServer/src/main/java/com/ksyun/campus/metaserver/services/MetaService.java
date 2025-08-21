@@ -2,345 +2,314 @@ package com.ksyun.campus.metaserver.services;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.ksyun.campus.client.domain.*;
 import com.ksyun.campus.metaserver.domain.*;
-import com.ksyun.campus.metaserver.util.ZkUtil;
+import com.ksyun.campus.metaserver.util.HttpClientUtil;
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.zookeeper.*;
+import org.apache.curator.framework.CuratorFramework;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestTemplate;
 
 import javax.annotation.PostConstruct;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
-/**
- * MetaServer的核心服务层。
- * 负责管理文件系统的元数据、监控DataServer状态，并执行所有文件操作的业务逻辑。
- * 这是一个单例的Spring Bean，并且只有在作为Master时才会执行写操作和监控。
- * 它通过 PersistenceService 将所有元数据变更持久化到 SQLite 数据库中。
- */
-@Service
 @Slf4j
-public class MetaService implements Watcher {
+@Service
+public class MetaService {
 
-    // 注入持久化服务，负责所有数据库操作
     @Autowired
-    private PersistenceService persistenceService;
-    // 注入ZooKeeper工具类，负责与ZK交互
-    @Autowired
-    private ZkUtil zkUtil;
+    private CuratorFramework client;
 
-    // 用于解析DataServer上报的状态数据
     private final ObjectMapper objectMapper = new ObjectMapper();
-
-    // 内存中的元数据核心：Key为命名空间，Value为该空间的根目录节点。这是系统的“快照缓存”。
+    private static final String DATA_SERVER_REGISTRY_PATH = "/minfs/dataservers";
+    private static final String META_SERVER_REGISTRY_PATH="/minfs/metaServers";
+    private final RestTemplate restTemplate = new RestTemplate();
+    // 优化：使用单例Random避免频繁创建实例
+    private static final Random RANDOM = new Random();
+    @Autowired
+    private MetadataService metadataService;
+    @Getter
     private final Map<String, INode> fileSystemRoots = new ConcurrentHashMap<>();
-    // ZK中DataServer注册的父路径
-    private static final String DATA_SERVER_PATH = "/minfs/dataservers";
-    // ZK中MetaServer选举的父路径
-    private static final String META_SERVER_LEADER_PATH = "/minfs/metaservers";
-    // 内存中维护的当前所有存活的DataServer列表 (线程安全)
-    private final List<DataServerMsg> liveDataServers = Collections.synchronizedList(new ArrayList<>());
-    // 标记当前实例是否为Master
-    private final AtomicBoolean isMaster = new AtomicBoolean(false);
-
     /**
      * 服务初始化，由Spring在Bean创建后调用。
      */
     @PostConstruct
-    public void init() throws Exception {
+    public void init() {
         // 尝试从 SQLite 数据库加载元数据以恢复状态
-        INode loadedRoot = persistenceService.loadFileSystem();
+        Map<String, INode> loadedRoot = metadataService.loadFileSystem();
+        fileSystemRoots.putAll(loadedRoot);
+        log.info("【MetaService】已从持久化存储中恢复元数据。");
 
-        if (loadedRoot != null) {
-            fileSystemRoots.put("default", loadedRoot);
-            log.info("【MetaService】已从持久化存储中恢复元数据。");
-        } else {
-            // 如果加载失败或数据库为空，创建一个新的文件系统，并持久化根目录
-            DirectoryNode root = new DirectoryNode("/");
-            fileSystemRoots.put("default", root);
-            log.info("【MetaService】已初始化新的空元数据。");
-            persistenceService.persistNodeCreation(root);
-        }
-
-        // 启动对DataServer节点的监听
-        watchDataServers();
     }
 
     /**
-     * Watcher接口的实现，处理来自ZK的通知。
-     * 它可以处理两种事件：子节点列表变化（DS上下线）和子节点数据变化（DS状态上报）。
+     * 按容量加权选择三个节点做副本存储
+     * @return 选择的三个节点 格式ip:port
+     * @throws Exception zk的异常或objectMapper解析异常
      */
-    @Override
-    public void process(WatchedEvent event) {
-        if (event.getType() == Event.EventType.NodeChildrenChanged) {
-            log.info("【DataServer监控】监听到 {} 的子节点列表发生变化，将完全刷新...", event.getPath());
-            try {
-                updateAndWatchAllDataServers();
-            } catch (Exception e) {
-                log.error("【DataServer监控】刷新 DataServer 列表时出错", e);
+    public List<String> pickThreeDataServers() throws Exception {
+        List<DataServerMsg> allServers = new ArrayList<>();
+        List<String> childNodes = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
+        childNodes = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
+
+        for (String childNode : childNodes) {
+            String nodePath = DATA_SERVER_REGISTRY_PATH + "/" + childNode;
+            byte[] data = client.getData().forPath(nodePath);
+            Map<String, Object> dataMap = objectMapper.readValue(data, new TypeReference<Map<String, Object>>() {});
+
+            DataServerMsg serverInfo = new DataServerMsg();
+            serverInfo.setCapacity(((Number) dataMap.get("capacity")).longValue());
+            serverInfo.setUseCapacity(((Number) dataMap.get("useCapacity")).longValue());
+            serverInfo.setFileTotal(((Number) dataMap.get("fileTotal")).intValue());
+            String[] hostAndPort = childNode.split(":");
+            serverInfo.setHost(hostAndPort[0]);
+            serverInfo.setPort(Integer.parseInt(hostAndPort[1]));
+
+            allServers.add(serverInfo);
+        }
+
+        List<DataServerMsg> availableServers = allServers.stream()
+                .filter(server -> (server.getCapacity() - server.getUseCapacity()) > 0)
+                .collect(Collectors.toList());
+
+        if (availableServers.size() < 3) {
+            throw new IllegalStateException("可用的DataServer实例不足3个，当前可用: " + availableServers.size());
+        }
+
+        List<String> selected = new ArrayList<>(3);
+        List<DataServerMsg> candidates = new ArrayList<>(availableServers);
+
+        for (int i = 0; i < 3; i++) {
+            long totalWeight = candidates.stream()
+                    .mapToLong(server -> server.getCapacity() - server.getUseCapacity())
+                    .sum();
+
+            if (totalWeight <= 0) {
+                throw new IllegalStateException("候选DataServer的总剩余容量为0，无法选择节点");
             }
-        } else if (event.getType() == Event.EventType.NodeDataChanged) {
-            log.info("【DataServer监控】监听到节点 {} 的数据发生变化，将更新其状态...", event.getPath());
-            try {
-                updateSingleDataServerStatus(event.getPath());
-            } catch (Exception e) {
-                log.error("【DataServer监控】更新单个 DataServer 状态时出错", e);
+
+            // 关键修复：Java 8中生成[0, totalWeight)范围的随机数
+            long random;
+            if (totalWeight <= Integer.MAX_VALUE) {
+                // 当总权重较小时，使用int范围的随机数转换
+                random = RANDOM.nextInt((int) totalWeight);
+            } else {
+                // 当总权重大于Integer.MAX_VALUE时，使用double缩放
+                random = (long) (RANDOM.nextDouble() * totalWeight);
             }
-        }
-    }
 
-    /**
-     * 监听ZK中 /minfs/dataservers 路径的入口方法。
-     */
-    private void watchDataServers() throws Exception {
-        ZooKeeper zk = zkUtil.getZooKeeper();
-        if (zk.exists(DATA_SERVER_PATH, false) == null) {
-            try {
-                zk.create(DATA_SERVER_PATH, new byte[0], ZooDefs.Ids.OPEN_ACL_UNSAFE, CreateMode.PERSISTENT);
-            } catch (KeeperException.NodeExistsException ignore) {}
-        }
-        // 首次启动时，获取全量列表并为所有节点设置监听
-        updateAndWatchAllDataServers();
-    }
-
-    /**
-     * 核心监控逻辑：完全刷新DataServer列表，并为每个节点都设置数据变化的监听。
-     */
-    private void updateAndWatchAllDataServers() throws KeeperException, InterruptedException {
-        if (!isMaster.get()) return;
-
-        ZooKeeper zk = zkUtil.getZooKeeper();
-        // 1. 获取最新的子节点列表，并重新监听列表本身的变化
-        List<String> serverNodeNames = zk.getChildren(DATA_SERVER_PATH, this);
-
-        List<DataServerMsg> currentServers = new ArrayList<>();
-        for (String nodeName : serverNodeNames) {
-            String nodePath = DATA_SERVER_PATH + "/" + nodeName;
-            try {
-                // 2. 获取每个节点的数据，并为其单独设置数据内容变化的监听
-                byte[] data = zk.getData(nodePath, this, null);
-                DataServerMsg dsMsg = parseDataServerMsg(nodeName, data);
-                if (dsMsg != null) {
-                    currentServers.add(dsMsg);
-                }
-            } catch (KeeperException.NoNodeException e) {
-                log.warn("【DataServer监控】节点 {} 在尝试获取数据时已消失。", nodePath);
-            }
-        }
-
-        // 3. 原子地更新内存中的列表
-        synchronized (liveDataServers) {
-            liveDataServers.clear();
-            liveDataServers.addAll(currentServers);
-        }
-        log.info("【DataServer监控】存活的 DataServer 列表已完全刷新并设置监听: {}", liveDataServers);
-    }
-
-    /**
-     * 当收到某个DataServer节点数据更新的通知时，只更新该节点的信息。
-     */
-    private void updateSingleDataServerStatus(String nodePath) throws Exception {
-        if (!isMaster.get()) return;
-
-        ZooKeeper zk = zkUtil.getZooKeeper();
-        // 1. 重新获取该节点的数据，并重新设置数据变化监听
-        byte[] data = zk.getData(nodePath, this, null);
-        String nodeName = nodePath.substring(DATA_SERVER_PATH.length() + 1);
-        DataServerMsg updatedDsMsg = parseDataServerMsg(nodeName, data);
-        if (updatedDsMsg == null) return;
-
-        // 2. 在内存列表中手动查找并替换对应的对象
-        synchronized(liveDataServers) {
-            boolean found = false;
-            for (int i = 0; i < liveDataServers.size(); i++) {
-                DataServerMsg current = liveDataServers.get(i);
-                if (current.getHost().equals(updatedDsMsg.getHost()) && current.getPort() == updatedDsMsg.getPort()) {
-                    liveDataServers.set(i, updatedDsMsg);
-                    found = true;
+            long cumulativeWeight = 0;
+            DataServerMsg chosen = null;
+            for (DataServerMsg server : candidates) {
+                long remaining = server.getCapacity() - server.getUseCapacity();
+                cumulativeWeight += remaining;
+                if (cumulativeWeight > random) {
+                    chosen = server;
                     break;
                 }
             }
-            if (!found) { // 如果没找到，说明是新加入的节点，直接添加
-                liveDataServers.add(updatedDsMsg);
+
+            String ipPort = chosen.getHost() + ":" + chosen.getPort();
+            selected.add(ipPort);
+            candidates.remove(chosen);
+
+            log.info("第{}个选中的DataServer节点: {}，剩余容量: {}字节",
+                    i + 1, ipPort, (chosen.getCapacity() - chosen.getUseCapacity()));
+        }
+
+        return selected;
+    }
+    private DirectoryNode getParentNode(String fileSystem, String path){
+        String parentPath = path.substring(0, path.lastIndexOf('/'));
+        if(parentPath.isEmpty()) parentPath = "/";
+        INode parentNode = findNode(fileSystem, parentPath);
+        if(parentNode instanceof DirectoryNode){
+            return (DirectoryNode) parentNode;
+        }
+        log.warn("操作失败：路径 {} 的父目录 {} 不存在或不是目录。", path, parentPath);
+        throw new IllegalArgumentException("操作失败：路径 " + path + " 的父目录不存在或不是目录。");
+    }
+    private String getChildName(String path){
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+    private INode findNode(String fileSystemName, String path) {
+        INode root = fileSystemRoots.get(fileSystemName);
+        log.info("fileSystemName:{}, path:{}", fileSystemName, path);
+        log.info("fileSystemRoots:{}", fileSystemRoots);
+        log.info("root:{}", root.toString());
+        if (root == null || path == null) return null;
+        if (path.equals("/")) return root;
+        String[] parts = path.split("/");
+        INode current = root;
+        for (String name : parts) {
+            if (name.isEmpty()) continue;
+            if (!(current instanceof DirectoryNode)) return null;
+            current = ((DirectoryNode) current).getChildren().get(name);//父目录换到子目录
+            if (current == null) return null;
+        }
+        return current;
+    }
+    /**
+     * 确保命名空间存在，如果不存在则创建
+     * @param fileSystemName 命名空间名称
+     */
+    private void ensureFileSystemExists(String fileSystemName) {
+        // 检查内存中是否存在该命名空间
+        if (!fileSystemRoots.containsKey(fileSystemName)) {
+            // 检查数据库中是否存在该命名空间
+            if (!metadataService.existsFileSystem(fileSystemName)) {
+                // 创建新的命名空间
+                if (!metadataService.createFileSystem(fileSystemName)) {
+                    throw new RuntimeException("创建命名空间失败: " + fileSystemName);
+                }
             }
-        }
-        log.info("【DataServer监控】成功更新了节点 {} 的状态。", nodeName);
-    }
 
-    /**
-     * 辅助方法，将ZK节点名和数据解析成DataServerMsg对象。
-     */
-    private DataServerMsg parseDataServerMsg(String nodeName, byte[] data) {
-        String[] parts = nodeName.split(":");
-        if (parts.length != 2) return null;
-
-        try {
-            Map<String, Object> status = objectMapper.readValue(data, new TypeReference<Map<String, Object>>() {});
-            DataServerMsg dsMsg = new DataServerMsg();
-            dsMsg.setHost(parts[0]);
-            dsMsg.setPort(Integer.parseInt(parts[1]));
-
-            long capacityBytes = ((Number) status.getOrDefault("capacity", 0)).longValue();
-            long useCapacityBytes = ((Number) status.getOrDefault("useCapacity", 0)).longValue();
-            dsMsg.setCapacity((int) (capacityBytes / (1024 * 1024)));
-            dsMsg.setUseCapacity((int) (useCapacityBytes / (1024 * 1024)));
-
-            dsMsg.setFileTotal((Integer) status.getOrDefault("fileTotal", 0));
-            return dsMsg;
-        } catch (Exception e) {
-            log.error("解析 DataServer 节点 {} 的数据失败", nodeName, e);
-            return null;
+            // 在内存中创建该命名空间的根目录
+            DirectoryNode root = new DirectoryNode("/");
+            fileSystemRoots.put(fileSystemName, root);
+            log.info("已创建新的命名空间: {}", fileSystemName);
         }
     }
 
-    /**
-     * 由 RegistService 调用，用于设置当前实例的角色。
-     */
-    public void setRole(boolean isMasterRole) {
-        isMaster.set(isMasterRole);
-        if (isMasterRole) {
-            log.info("【MetaService】角色变更为：主节点 (Master)");
-            try {
-                updateAndWatchAllDataServers();
-            } catch (Exception e) {
-                log.error("成为Master后首次更新DataServer列表失败", e);
-            }
-        } else {
-            log.info("【MetaService】角色变更为：从节点 (Slave)");
-            liveDataServers.clear();
-        }
-    }
-
-    /**
-     * 检查当前实例是否为Master。
-     */
-    public boolean isMaster() {
-        return isMaster.get();
-    }
-
-    // --- 核心API实现 (已集成持久化) ---
-
-    public boolean createFile(String fileSystem, String path) {
-        if (!isMaster.get()) return false;
-        FileNode newNode = new FileNode(path);
-        boolean success = (boolean) operateOnPath(fileSystem, path, (parent, childName) -> {
-            if (parent.getChildren().containsKey(childName)) return false;
-            // 先持久化，成功后再更新内存，保证一致性
-            if (!persistenceService.persistNodeCreation(newNode)) return false;
-            parent.getChildren().put(childName, newNode);
-            return true;
-        });
-        if (success) log.info("成功创建文件并持久化: {}", path);
-        else log.warn("创建文件失败: {}", path);
-        return success;
-    }
-
-    public boolean mkdir(String fileSystem, String path) {
-        if (!isMaster.get()) return false;
-        DirectoryNode newNode = new DirectoryNode(path);
-        boolean success = (boolean) operateOnPath(fileSystem, path, (parent, childName) -> {
-            if (parent.getChildren().containsKey(childName)) return false;
-            if (!persistenceService.persistNodeCreation(newNode)) return false;
-            parent.getChildren().put(childName, newNode);
-            return true;
-        });
-        if (success) log.info("成功创建目录并持久化: {}", path);
-        else log.warn("创建目录失败: {}", path);
-        return success;
-    }
-
-    public boolean delete(String fileSystem, String path) {
-        if (!isMaster.get()) return false;
-        if ("/".equals(path)) return false;
-        boolean success = (boolean) operateOnPath(fileSystem, path, (parent, childName) -> {
-            INode nodeToRemove = parent.getChildren().get(childName);
-            if (nodeToRemove == null) return false;
-            if (nodeToRemove instanceof DirectoryNode && !((DirectoryNode) nodeToRemove).getChildren().isEmpty()) {
-                log.warn("删除目录失败：目录 {} 不为空。", path);
-                return false;
-            }
-            if (!persistenceService.persistNodeDeletion(path)) return false;
-            parent.getChildren().remove(childName);
-            return true;
-        });
-        if (success) log.info("成功删除路径并持久化: {}", path);
-        return success;
-    }
-
-    public List<ReplicaData> addBlock(String fileSystem, String path) {
-        if (!isMaster.get()) return null;
-        INode node = findNode(fileSystem, path);
-        if (!(node instanceof FileNode)) {
-            log.error("addBlock失败：路径 {} 不是一个文件。", path);
-            return null;
-        }
-        FileNode fileNode = (FileNode) node;
-        List<DataServerMsg> selectedDS = pickDataServersForWrite(3);
-        if (selectedDS == null) return null;
-        String blockId = UUID.randomUUID().toString();
-        List<ReplicaData> newReplicas = new ArrayList<>();
-        for (DataServerMsg ds : selectedDS) {
-            ReplicaData replica = new ReplicaData();
-            replica.id = blockId;
-            replica.dsNode = ds.getHost() + ":" + ds.getPort();
-            replica.path = "/data/" + blockId;
-            newReplicas.add(replica);
-        }
-        if (!persistenceService.persistBlockAddition(path, newReplicas)) {
-            log.error("为文件 {} 分配新块时，持久化失败！", path);
-            return null;
-        }
-        fileNode.getReplicaData().addAll(newReplicas);
-        fileNode.setMtime(System.currentTimeMillis());
-
-        // 持久化文件mtime的更新
-        if (!persistenceService.updateNode(fileNode)) {
-            log.error("持久化文件 {} 的 mtime 更新失败！元数据可能不一致。", path);
-        }
-
-        log.info("为文件 {} 分配了新块 {} 并已持久化，副本位置: {}", path, blockId, selectedDS);
-        return newReplicas;
-    }
-
-    /**
-     * 当客户端关闭文件输出流时调用此方法。
-     * 负责最终确定并持久化文件的最终大小和修改时间。
-     */
-    public boolean closeFile(String fileSystem, String path, long size) {
-        if (!isMaster.get()) return false;
-        INode node = findNode(fileSystem, path);
-        if (!(node instanceof FileNode)) {
-            log.error("closeFile 失败：路径 {} 不是一个文件。", path);
-            return false;
-        }
-        FileNode fileNode = (FileNode) node;
-        fileNode.setSize(size);
-        fileNode.setMtime(System.currentTimeMillis());
-
-        if (persistenceService.updateNode(fileNode)) {
-            log.info("成功关闭文件 {} 并持久化最终大小: {}", path, size);
-            return true;
-        } else {
-            log.error("持久化文件 {} 的最终大小和 mtime 失败！", path);
-            return false;
-        }
-    }
-
-    public StatInfo getStatus(String fileSystem, String path) {
-        if (!isMaster.get()) return null;
-        INode node = findNode(fileSystem, path);
+    //---核心功能 对应controller的操作
+    public StatInfo getStatus(String fileSystemName, String path) {
+        INode node = findNode(fileSystemName, path);
         if (node instanceof FileNode) return ((FileNode) node).toStatInfo();
         if (node instanceof DirectoryNode) return ((DirectoryNode) node).toStatInfo();
         return null;
     }
+    public synchronized void createFile(String fileSystemName, String path) {
+        // 检查命名空间是否存在，不存在则创建
+        ensureFileSystemExists(fileSystemName);
+        FileNode newNode = new FileNode(path);
 
-    public List<StatInfo> listdir(String fileSystem, String path) {
-        if (!isMaster.get()) return Collections.emptyList();
-        INode node = findNode(fileSystem, path);
+        DirectoryNode parent = getParentNode(fileSystemName, path);
+        String childName = getChildName(path);
+        if (parent.getChildren().containsKey(childName)){
+            throw new IllegalArgumentException("操作失败：路径 "+path+" 的父目录 "+parent.getPath()+" 已存在同名文件。");
+        }
+        // 先持久化，成功后再更新内存，保证一致性
+        if (!metadataService.saveINode(fileSystemName,newNode)) throw new RuntimeException("操作失败：持久化文件失败。");
+        parent.getChildren().put(childName, newNode);
+        log.info("成功创建文件并持久化: {}", path);
+    }
+
+    //创建文件夹（和createFile实现基本一样）
+    public synchronized void mkdir(String fileSystemName, String path) {
+        // 检查命名空间是否存在，不存在则创建
+        ensureFileSystemExists(fileSystemName);
+        DirectoryNode newNode = new DirectoryNode(path);
+        DirectoryNode parent = getParentNode(fileSystemName, path);
+        String childName = getChildName(path);
+        if (parent.getChildren().containsKey(childName)){
+            throw new IllegalArgumentException("操作失败：路径 "+path+" 的父目录 "+parent.getPath()+" 已存在同名文件。");
+        }
+        if (!metadataService.saveINode(fileSystemName,newNode)) throw new RuntimeException("操作失败：持久化目录失败。");
+        parent.getChildren().put(childName, newNode);
+        log.info("成功创建目录并持久化: {}", path);
+    }
+    public synchronized void delete(String fileSystemName, String path) {
+        //删除文件
+        DirectoryNode parent = getParentNode(fileSystemName, path);
+        String childName = getChildName(path);
+        INode nodeToRemove = parent.getChildren().get(childName);
+        log.info("开始删除文件: {},{}",fileSystemName, path);
+        if (nodeToRemove == null) {
+            throw new IllegalArgumentException("删除失败：路径 " + path + " 不存在");
+        }
+        // 如果是文件节点，需要先删除DataServer上的数据块
+        if (nodeToRemove instanceof FileNode) {
+            FileNode fileNode = (FileNode) nodeToRemove;
+            deleteDataBlocks(fileSystemName, fileNode);
+        }
+
+        //删除文件夹 递归调用
+        if (nodeToRemove instanceof DirectoryNode) {
+            dfsDelete(fileSystemName,(DirectoryNode)nodeToRemove);
+        }
+        //元数据实现批量删除inode信息和block信息
+        if (!metadataService.deleteNode(fileSystemName,path)) throw new RuntimeException("数据库删除文件失败");
+        parent.getChildren().remove(childName);
+
+        log.info("成功删除路径并持久化: {}", path);
+    }
+
+    private synchronized void dfsDelete(String fileSystemName, DirectoryNode dirNode) {
+        // 创建子节点名称列表副本，避免在遍历时修改集合
+        List<String> childNames = new ArrayList<>(dirNode.getChildren().keySet());
+
+        // 先递归删除所有子节点
+        for (String childName : childNames) {
+            INode childNode = dirNode.getChildren().get(childName);
+
+            if (childNode instanceof DirectoryNode) {
+                // 递归删除子目录
+                dfsDelete(fileSystemName,(DirectoryNode) childNode);
+            }
+            // 如果是文件节点，需要先删除DataServer上的数据块
+            if (childNode instanceof FileNode) {
+                FileNode fileNode = (FileNode) childNode;
+                deleteDataBlocks(fileSystemName, fileNode);
+            }
+            // 从当前目录的子节点映射中移除该子节点
+            dirNode.getChildren().remove(childName);
+        }
+    }
+    /**
+     * 删除文件在各个DataServer上的数据块
+     * @param fileSystemName 文件系统名称
+     * @param fileNode 文件节点
+     */
+    private synchronized void deleteDataBlocks(String fileSystemName, FileNode fileNode) {
+        List<ReplicaData> replicas = fileNode.getReplicaData();
+        if (replicas == null || replicas.isEmpty()) {
+            log.info("文件 {} 没有数据块需要删除", fileNode.getPath());
+            return;
+        }
+
+        // 按dsNode分组，将发送到同一DataServer的所有blockId收集在一起
+        Map<String, List<String>> dsNodeToBlockIds = replicas.stream()
+                .collect(Collectors.groupingBy(
+                        replica -> replica.dsNode,
+                        Collectors.mapping(replica -> replica.id, Collectors.toList())
+                ));
+
+        log.info("文件代码块"+dsNodeToBlockIds.toString());
+        // 向每个DataServer发送批量删除请求
+        for (Map.Entry<String, List<String>> entry : dsNodeToBlockIds.entrySet()) {
+            String dsNode = entry.getKey();
+            List<String> blockIds = entry.getValue();
+
+            try {
+                // 构造批量删除URL
+                String deleteUrl = String.format("http://%s/deleteBatch", dsNode);
+
+
+                // 序列化blockIds为JSON
+                String jsonBody = objectMapper.writeValueAsString(blockIds);
+
+                Map<String, String> headers = new HashMap<>();
+                headers.put("fileSystemName", fileSystemName);
+                log.info("开始删除");
+                // 发送GET请求执行批量删除操作
+                String response = HttpClientUtil.doPostWithJson(deleteUrl,headers,jsonBody);
+
+                if (response != null) {
+                    log.info("成功在DataServer {} 上批量删除 {} 个块", dsNode, blockIds.size());
+                } else {
+                    log.warn("在DataServer {} 上批量删除 {} 个块失败", dsNode, blockIds.size());
+                }
+            } catch (Exception e) {
+                log.error("在DataServer {} 上批量删除 {} 个块时发生异常", dsNode, blockIds.size(), e);
+                // 不抛出异常，继续处理其他DataServer
+            }
+        }
+    }
+    public List<StatInfo> listdir(String fileSystemName, String path) {
+        INode node = findNode(fileSystemName, path);
         if (node instanceof DirectoryNode) {
             return ((DirectoryNode) node).getChildren().values().stream()
                     .map(child -> child instanceof FileNode ? ((FileNode) child).toStatInfo() : ((DirectoryNode) child).toStatInfo())
@@ -349,133 +318,355 @@ public class MetaService implements Watcher {
         return Collections.emptyList();
     }
 
-    public ClusterInfo getClusterInfo() {
-        if (!isMaster.get()) return null;
-        ClusterInfo info = new ClusterInfo();
-        info.setDataServer(new ArrayList<>(liveDataServers));
+    public ClusterInfo getClusterInfo() throws Exception {
+    List<String>dataServers = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
+    List<DataServerMsg>dataServerMsgList=new ArrayList<>();
+    for(String dataServer:dataServers){
 
-        // 从 ZooKeeper 获取 Master 和 Slave 信息
-        try {
-            ZooKeeper zk = zkUtil.getZooKeeper();
-            List<String> metaNodes = zk.getChildren(META_SERVER_LEADER_PATH, false);
-            Collections.sort(metaNodes);
-            if (!metaNodes.isEmpty()) {
-                String masterNodePath = META_SERVER_LEADER_PATH + "/" + metaNodes.get(0);
-                byte[] data = zk.getData(masterNodePath, false, null);
-                String[] parts = new String(data).split(":");
-                MetaServerMsg masterMsg = new MetaServerMsg();
-                masterMsg.setHost(parts[0]);
-                masterMsg.setPort(Integer.parseInt(parts[1]));
-                info.setMasterMetaServer(masterMsg);
-            }
-            if (metaNodes.size() > 1) {
-                String slaveNodePath = META_SERVER_LEADER_PATH + "/" + metaNodes.get(1);
-                byte[] data = zk.getData(slaveNodePath, false, null);
-                String[] parts = new String(data).split(":");
-                MetaServerMsg slaveMsg = new MetaServerMsg();
-                slaveMsg.setHost(parts[0]);
-                slaveMsg.setPort(Integer.parseInt(parts[1]));
-                info.setSlaveMetaServer(slaveMsg);
-            }
-        } catch (Exception e) {
-            log.error("获取 Master/Slave MetaServer 信息失败", e);
+        byte[] bytes=client.getData().forPath(DATA_SERVER_REGISTRY_PATH+"/"+dataServer);
+        DataServerMsg dataServerMsg=objectMapper.readValue(bytes,DataServerMsg.class);
+        String []ip=dataServer.split(":");
+        dataServerMsg.setHost(ip[0]);
+        dataServerMsg.setPort(Integer.parseInt(ip[1]));
+        dataServerMsgList.add(dataServerMsg);
+    }
+    List<String>slaveServers = client.getChildren().forPath(META_SERVER_REGISTRY_PATH);
+    List<String>masterMetaServer=client.getChildren().forPath("/minfs/master");
+    String master=masterMetaServer.get(0);
+    String masterAddress[]=master.split(":");
+    MetaServerMsg masterMetaServerMsg = new MetaServerMsg();
+    masterMetaServerMsg.setHost(masterAddress[0]);
+    masterMetaServerMsg.setPort(Integer.parseInt(masterAddress[1]));
+    List<MetaServerMsg>metaServerMsgList=slaveServers.stream().filter(server -> !server.equals(master)).
+            filter(server -> !server.equals("master")).map(s -> {
+                MetaServerMsg metaServerMsg = new MetaServerMsg();
+                String ip[]=s.split(":");
+                metaServerMsg.setHost(ip[0]);
+                metaServerMsg.setPort(Integer.parseInt(ip[1]));
+                return metaServerMsg;
+            }).collect(Collectors.toList());
+
+    ClusterInfo clusterInfo = new ClusterInfo();
+    clusterInfo.setDataServer(dataServerMsgList);
+    clusterInfo.setSlaveMetaServer(metaServerMsgList);
+    clusterInfo.setMasterMetaServer(masterMetaServerMsg);
+    return clusterInfo;
+    }
+    public synchronized List<ReplicaData> addBlock(String fileSystem, String path) throws Exception {
+        INode node = findNode(fileSystem, path);
+        if (!(node instanceof FileNode)) {
+            throw new IllegalArgumentException("addBlock失败：路径 " + path + " 不是一个文件。");
+        }
+        FileNode fileNode = (FileNode) node;
+        List<String> selectedDS = pickThreeDataServers();
+        if (selectedDS == null) {
+            throw new RuntimeException("addBlock失败：没有可用的dataServer");
         }
 
-        return info;
-    }
+        // 生成基于文件UUID和序列号的blockId 对于同一个文件UUID相同
+        String fileUUID = getFileUUID(fileSystem, path);
+        //获取当前文件以及拥有的副本总数，每个块有3个副本（除以3）,序号从1开始（加1）
+        int blockSequence = fileNode.getReplicaData().size() / 3 + 1; // 每个块有3个副本
+        String blockId = String.format("%s-%05d", fileUUID, blockSequence);//格式：f47ac10b-58cc-4372-a567-0e02b2c3d479-00001
 
-    // --- 内部辅助方法 ---
-
-    private INode findNode(String fileSystem, String path) {
-        INode root = fileSystemRoots.get(fileSystem);
-        if (root == null || path == null) return null;
-        if (path.equals("/")) return root;
-        String[] parts = path.split("/");
-        INode current = root;
-        for (int i = 1; i < parts.length; i++) {
-            String name = parts[i];
-            if (name.isEmpty()) continue;
-            if (!(current instanceof DirectoryNode)) return null;
-            current = ((DirectoryNode) current).getChildren().get(name);
-            if (current == null) return null;
+        //添加3个副本节点的信息
+        List<ReplicaData> newReplicas = new ArrayList<>();
+        for (String dsAddress : selectedDS) {
+            ReplicaData replica = new ReplicaData();
+            replica.id = blockId;
+            replica.dsNode = dsAddress;
+            replica.path = path;//？好像没什么用
+            newReplicas.add(replica);
         }
-        return current;
-    }
-
-    private Object operateOnPath(String fileSystem, String path, PathOperation operation) {
-        if (path == null || path.equals("/") || !path.startsWith("/")) return false;
-        String parentPath = path.substring(0, path.lastIndexOf('/'));
-        String childName = path.substring(path.lastIndexOf('/') + 1);
-        if (parentPath.isEmpty()) parentPath = "/";
-        INode parentNode = findNode(fileSystem, parentPath);
-        if (parentNode instanceof DirectoryNode) {
-            return operation.apply((DirectoryNode) parentNode, childName);
+        if (!metadataService.saveBlocks(fileSystem, path, newReplicas)) {
+            throw new RuntimeException("addBlock失败：为文件"+path+"分配新块时，持久化失败！");
         }
-        log.warn("操作失败：路径 {} 的父目录 {} 不存在或不是目录。", path, parentPath);
-        return false;
+        fileNode.getReplicaData().addAll(newReplicas);
+        fileNode.setMtime(System.currentTimeMillis());
+        fileNode.setFileUUID(fileUUID);
+
+        // 持久化文件mtime的更新
+        if (!metadataService.updateNode(fileSystem,fileNode)) {
+            log.error("持久化文件 {} 更新失败！元数据可能不一致。", path);
+        }
+
+        log.info("为文件 {} 分配了新块 {} 并已持久化，副本位置: {}", path, blockId, selectedDS);
+        return newReplicas;
     }
 
-    private List<DataServerMsg> pickDataServersForWrite(int numReplicas) {
-        synchronized (liveDataServers) {
-            if (liveDataServers.size() < numReplicas) {
-                log.error("可用DataServer数量 {} 不足，无法满足 {} 副本写入！", liveDataServers.size(), numReplicas);
-                return null;
-            }
-            List<DataServerMsg> candidates = new ArrayList<>(liveDataServers);
-            // 智能调度策略：优先选择剩余空间大的节点
-            candidates.sort(Comparator.comparingInt((DataServerMsg ds) -> ds.getCapacity() - ds.getUseCapacity()).reversed());
-            return candidates.subList(0, numReplicas);
+    // 辅助方法：获取文件的唯一UUID，如果不存在则创建
+    private String getFileUUID(String fileSystem, String path) {
+        INode node = findNode(fileSystem, path);
+        if (!(node instanceof FileNode)) {
+            throw new IllegalArgumentException("路径不是文件: " + path);
+        }
+
+        FileNode fileNode = (FileNode) node;
+        if (fileNode.getFileUUID() == null || fileNode.getFileUUID().isEmpty()) {
+            // 为文件生成唯一UUID
+            String fileUUID = UUID.randomUUID().toString();
+            fileNode.setFileUUID(fileUUID);
+        }
+        return fileNode.getFileUUID();
+    }
+
+    public void commitWrite(String fileSystem, String path, long size) {
+        INode node = findNode(fileSystem, path);
+        if (!(node instanceof FileNode)) {
+            throw new IllegalArgumentException("commitWrite 失败：路径 " + path + " 不是一个文件。");
+        }
+        FileNode fileNode = (FileNode) node;
+        fileNode.setSize(size);
+        fileNode.setMtime(System.currentTimeMillis());
+
+        if (metadataService.updateNode(fileSystem,fileNode)) {
+            log.info("成功关闭文件 {} 并持久化最终大小: {}", path, size);
+        } else {
+            log.error("commitWrite：持久化文件 {} 失败！", path);
+            throw new RuntimeException("commitWrite：持久化文件 " + path + "失败！");
         }
     }
-
-    @FunctionalInterface private interface PathOperation { Object apply(DirectoryNode parent, String childName); }
-
-    // --- 为 FSCK 服务提供的辅助方法 ---
-
-    public INode getFileSystemRoot(String fileSystem) { return fileSystemRoots.get(fileSystem); }
-    public List<DataServerMsg> getLiveDataServers() { synchronized(liveDataServers) { return new ArrayList<>(liveDataServers); } }
-
-    public void addReplicaToBlock(String blockId, String newDsNode) {
-        if (!isMaster.get()) return;
-        INode root = getFileSystemRoot("default");
-        String modifiedFilePath = addReplicaRecursive(root, blockId, newDsNode);
-        if (modifiedFilePath != null) {
-            FileNode fileNode = (FileNode) findNode("default", modifiedFilePath);
-            if (fileNode != null) {
-                List<ReplicaData> replicasToPersist = new ArrayList<>();
-                for(ReplicaData rd : fileNode.getReplicaData()){
-                    if(rd.id.equals(blockId) && rd.dsNode.equals(newDsNode)){
-                        replicasToPersist.add(rd);
-                        break;
-                    }
+    public Map<String, List<String>> getCopiesInfo() throws Exception {
+        List<DataServerMsg>dataServerMsgList=getClusterInfo().getDataServer();
+        Map<String, List<String>>map=new HashMap<>();
+        for (DataServerMsg dataServerMsg:dataServerMsgList) {
+            String ip=dataServerMsg.getHost()+":"+dataServerMsg.getPort();
+            for(String block:dataServerMsg.getBlocks()){
+                List<String>list=map.getOrDefault(block,new ArrayList<>());
+                if(!list.contains(ip)){
+                    list.add(ip);
                 }
-                if(!replicasToPersist.isEmpty()){
-                    persistenceService.persistBlockAddition(modifiedFilePath, replicasToPersist);
-                }
+                map.put(block,list);
             }
         }
+        return map;
     }
 
-    private String addReplicaRecursive(INode node, String blockId, String newDsNode) {
+    /**
+     * 从 fileSystemRoots (逻辑视图) 构建出 Block -> Locations 的映射
+     */
+    public Map<String, Set<String>> buildLogicalBlockView(Map<String, INode> roots) {
+        Map<String, Set<String>> blockView = new HashMap<>();
+        List<FileNode> allFiles = new ArrayList<>();
+        // 递归遍历所有文件节点
+        for (INode rootNode : roots.values()) {
+            collectFilesRecursively(rootNode, allFiles);
+        }
+        // 从文件节点中提取块信息
+        for (FileNode file : allFiles) {
+            for (ReplicaData replica : file.getReplicaData()) {
+                blockView.computeIfAbsent(replica.id, k -> new HashSet<>()).add(replica.dsNode);
+            }
+        }
+        return blockView;
+    }
+
+    public void collectFilesRecursively(INode node, List<FileNode> fileList) {
         if (node instanceof FileNode) {
-            FileNode fileNode = (FileNode) node;
-            if (fileNode.getReplicaData().stream().anyMatch(r -> r.id.equals(blockId))) {
-                if (fileNode.getReplicaData().stream().noneMatch(r -> r.dsNode.equals(newDsNode) && r.id.equals(blockId))) {
-                    ReplicaData newReplica = new ReplicaData();
-                    newReplica.id = blockId;
-                    newReplica.dsNode = newDsNode;
-                    newReplica.path = "/data/" + blockId;
-                    fileNode.getReplicaData().add(newReplica);
-                    log.info("【元数据更新-FSCK】成功为块 {} 添加新副本位置: {}", blockId, newDsNode);
-                    return fileNode.getPath();
-                }
-            }
+            fileList.add((FileNode) node);
         } else if (node instanceof DirectoryNode) {
             for (INode child : ((DirectoryNode) node).getChildren().values()) {
-                String result = addReplicaRecursive(child, blockId, newDsNode);
-                if (result != null) return result;
+                collectFilesRecursively(child, fileList);
+            }
+        }
+    }
+
+    /**
+     * 根据块ID，在逻辑视图中反向查找它所属的文件节点
+     */
+    public FileNodeContext findFileNodeForBlock(String blockId) {
+        // 为了效率，我们可以先构建一个所有文件的列表
+        List<FileNode> allFiles = new ArrayList<>();
+        for (INode rootNode : this.fileSystemRoots.values()) {
+            collectFilesRecursively(rootNode, allFiles);
+        }
+
+        for (FileNode file : allFiles) {
+            for (ReplicaData replica : file.getReplicaData()) {
+                if (replica.id.equals(blockId)) {
+                    String fsName = getFileSystemNameForNode(file);
+                    return new FileNodeContext(file, fsName);
+                }
             }
         }
         return null;
+    }
+
+    public String getFileSystemNameForNode(INode targetNode) {
+        for (Map.Entry<String, INode> entry : this.fileSystemRoots.entrySet()) {
+            if (isDescendant(entry.getValue(), targetNode)) {
+                return entry.getKey();
+            }
+        }
+        return "default"; // 备用名称
+    }
+
+    public boolean isDescendant(INode parent, INode potentialChild) {
+        if (parent == potentialChild) return true;
+        if (parent instanceof DirectoryNode) {
+            for (INode child : ((DirectoryNode) parent).getChildren().values()) {
+                if (isDescendant(child, potentialChild)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * [Fsck专用] 选择指定数量的目标DataServer用于副本恢复。
+     * 同样采用基于剩余容量的【加权随机选择】策略，并增加了排除已有节点的功能。
+     * @param replicasToCreate  需要选择的目标节点数量。
+     * @param existingLocations 已有副本的数据节点地址列表，这些节点将被排除在候选之外。
+     * @return 选出的目标数据节点地址列表，格式为 "ip:port"。返回的列表大小可能小于 replicasToCreate。
+     * @throws Exception 如果从ZooKeeper获取信息失败或发生解析错误。
+     */
+    public List<String> selectTargetDataServers(int replicasToCreate, List<String> existingLocations) throws Exception {
+        if (replicasToCreate <= 0) {
+            return Collections.emptyList();
+        }
+        List<DataServerMsg> allServers = new ArrayList<>();
+        List<String> childNodes = client.getChildren().forPath(DATA_SERVER_REGISTRY_PATH);
+        for (String childNode : childNodes) {
+            String nodePath = DATA_SERVER_REGISTRY_PATH + "/" + childNode;
+            byte[] data = client.getData().forPath(nodePath);
+            Map<String, Object> dataMap = objectMapper.readValue(data, new TypeReference<Map<String, Object>>() {});
+            DataServerMsg serverInfo = new DataServerMsg();
+            serverInfo.setCapacity(((Number) dataMap.get("capacity")).longValue());
+            serverInfo.setUseCapacity(((Number) dataMap.get("useCapacity")).longValue());
+            serverInfo.setFileTotal(((Number) dataMap.get("fileTotal")).intValue());
+            String[] hostAndPort = childNode.split(":");
+            serverInfo.setHost(hostAndPort[0]);
+            serverInfo.setPort(Integer.parseInt(hostAndPort[1]));
+            allServers.add(serverInfo);
+        }
+        Set<String> excludeSet = new HashSet<>(existingLocations);
+        List<DataServerMsg> candidates = allServers.stream()
+                .filter(server -> (server.getCapacity() - server.getUseCapacity()) > 0)
+                .filter(server -> !excludeSet.contains(server.getHost() + ":" + server.getPort()))
+                .collect(Collectors.toList());
+        if (candidates.size() < replicasToCreate) {
+            log.warn("可用的新DataServer实例不足{}个，当前可用: {}。将返回所有可用的节点。", replicasToCreate, candidates.size());
+            return candidates.stream()
+                    .map(s -> s.getHost() + ":" + s.getPort())
+                    .collect(Collectors.toList());
+        }
+        List<String> selected = new ArrayList<>(replicasToCreate);
+        // 创建一个可修改的副本进行选择
+        List<DataServerMsg> selectionPool = new ArrayList<>(candidates);
+        for (int i = 0; i < replicasToCreate; i++) {
+            // 检查选择池是否为空，防止在选择过程中池子被耗尽
+            if (selectionPool.isEmpty()) {
+                log.warn("候选池已耗尽，无法选满 {} 个节点。", replicasToCreate);
+                break;
+            }
+
+            long totalWeight = selectionPool.stream()
+                    .mapToLong(server -> server.getCapacity() - server.getUseCapacity())
+                    .sum();
+            if (totalWeight <= 0) {
+                log.warn("候选池的总剩余容量为0，无法继续选择。");
+                break;
+            }
+
+            // (与 pickThreeDataServers 完全相同的随机数生成逻辑)
+            long random;
+            if (totalWeight <= Integer.MAX_VALUE) {
+                random = RANDOM.nextInt((int) totalWeight);
+            } else {
+                random = (long) (RANDOM.nextDouble() * totalWeight);
+            }
+            long cumulativeWeight = 0;
+            DataServerMsg chosen = null;
+            for (DataServerMsg server : selectionPool) {
+                long remaining = server.getCapacity() - server.getUseCapacity();
+                cumulativeWeight += remaining;
+                if (cumulativeWeight > random) {
+                    chosen = server;
+                    break;
+                }
+            }
+            // 兜底逻辑：在 pickThreeDataServers 中，如果 chosen 为 null 会抛出 NullPointerException
+            // 这里我们做得更健壮一些
+            if (chosen == null && !selectionPool.isEmpty()) {
+                chosen = selectionPool.get(selectionPool.size() - 1);
+            }
+
+            if (chosen != null) {
+                String ipPort = chosen.getHost() + ":" + chosen.getPort();
+                selected.add(ipPort);
+                selectionPool.remove(chosen); // 从选择池中移除，确保不会被重复选中
+
+                log.info("为副本恢复选中的DataServer节点: {}，剩余容量: {}字节",
+                        ipPort, (chosen.getCapacity() - chosen.getUseCapacity()));
+            }
+        }
+
+        return selected;
+    }
+
+
+    public void updateLogicalViewForNewReplica(FileNode fileNode,String fsName,String blockId, String newLocation) {
+        ReplicaData newReplica = new ReplicaData();
+        newReplica.id = blockId;
+        newReplica.dsNode = newLocation;
+        newReplica.path = fileNode.getPath();
+        // 1. 持久化到数据库
+        if (!metadataService.saveBlocks(fsName, fileNode.getPath(), Collections.singletonList(newReplica))) {
+            log.error("严重错误：持久化新副本位置 {} (块 {}) 失败！逻辑视图与物理视图可能暂时不一致。", newLocation, blockId);
+            return;
+        }
+        // 2. 更新内存视图
+        fileNode.getReplicaData().add(newReplica);
+        log.info("新副本数据：{}", newReplica);
+        log.info("逻辑视图已更新：为块 {} 添加了新副本位置 {}", blockId, newLocation);
+    }
+
+    public void updateLogicalViewForRemovedReplica(FileNode fileNode,String fsName ,String blockId, String locationToRemove) {
+        // 1. 持久化到数据库
+        if (!metadataService.deleteSingleBlockReplica( fsName,blockId,locationToRemove)) {
+            log.error("严重错误：从数据库删除副本位置 {} (块 {}) 失败！逻辑视图与物理视图可能暂时不一致。", locationToRemove, blockId);
+            return;
+        }
+        // 2. 更新内存视图
+        fileNode.getReplicaData().removeIf(r -> r.id.equals(blockId) && r.dsNode.equals(locationToRemove));
+        log.info("逻辑视图已更新：为块 {} 删除了副本位置 {}", blockId, locationToRemove);
+    }
+
+
+    /**
+     * 从元数据中移除一个副本位置。
+     * 它现在直接接收 FileNode 对象和 fsName，职责更纯粹：执行更新。
+     *
+     * @param fileNode         要修改的内存中的文件节点对象引用
+     * @param fsName           该文件所属的文件系统名
+     * @param blockId          块ID
+     * @param locationToRemove 要移除的副本位置 "ip:port"
+     */
+    public synchronized void removeBlockReplicaLocation(FileNode fileNode, String fsName, String blockId, String locationToRemove) {
+        if (fileNode == null || fsName == null) {
+            log.error("removeBlockReplicaLocation 调用参数错误，fileNode 或 fsName 为 null。");
+            return;
+        }
+
+        // 步骤 1: 检查副本是否真的存在于内存中，以实现幂等性。
+        boolean wasPresentInMemory = fileNode.getReplicaData().stream()
+                .anyMatch(r -> r.id.equals(blockId) && r.dsNode.equals(locationToRemove));
+
+        if (!wasPresentInMemory) {
+            log.trace("副本 {}@{} 在内存元数据中本就不存在，无需移除。", blockId, locationToRemove);
+            return;
+        }
+
+        // 步骤 2: 【持久化优先】先更新数据库。
+        if (!metadataService.deleteSingleBlockReplica(fsName, blockId, locationToRemove)) {
+            log.error("严重错误：从数据库删除副本位置 {} (块 {}) 失败！", locationToRemove, blockId);
+            return;
+        }
+
+        // 步骤 3: 【更新内存】持久化成功后，再安全地更新内存视图。
+        boolean removedFromMemory = fileNode.getReplicaData().removeIf(r -> r.id.equals(blockId) && r.dsNode.equals(locationToRemove));
+        if (removedFromMemory) {
+            log.info("逻辑视图（内存和数据库）已更新：为块 {} 删除了副本位置 {}", blockId, locationToRemove);
+        }
+
     }
 }

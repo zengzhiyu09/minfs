@@ -1,9 +1,23 @@
 server:
   port: 8000
 spring:
+  profiles:
+    active: dev  #开发环境
   task:
     execution:
       pool:
         core-size: 10
         max-size: 20
         queue-capacity: 1000
+  datasource:
+    url: jdbc:sqlite:${sqlite.path} #统一规范路径
+    driver-class-name: org.sqlite.JDBC
+mybatis:
+  type-aliases-package: com.ksyun.campus.metaserver.entity
+  mapper-locations: classpath*:mapper/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl #输出sql到控制台
+logging:
+  level:
+    com.ksyun.campus.metaserver: info

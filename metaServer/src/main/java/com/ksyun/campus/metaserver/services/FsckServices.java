@@ -1,154 +1,203 @@
 package com.ksyun.campus.metaserver.services;
 
 import com.ksyun.campus.metaserver.domain.*;
-import com.ksyun.campus.metaserver.util.HttpClientUtil; // 假设有一个通用的HttpClientUtil
+import com.ksyun.campus.metaserver.util.HttpClientUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
+import java.util.*;
 
 @Service
-@EnableScheduling // 确保在主启动类或配置类上也添加了 @EnableScheduling
 @Slf4j
 public class FsckServices {
 
     @Autowired
     private MetaService metaService;
 
-    // 扫描周期小于等于120s，这里设置为每2分钟执行一次
-    @Scheduled(fixedRate = 120 * 1000)
+    @Autowired
+    private RegistService registService;
+    private static final int DEFAULT_REPLICA_COUNT = 3; // 系统默认的副本数量
+
+    /**
+     * 定时执行的FSCK（文件系统检查）和恢复任务。
+     * initialDelay: 应用启动后延迟2分钟开始，给系统足够的时间初始化和收集心跳。
+     * fixedDelay: 每次任务结束后，延迟120秒再开始下一次。
+     */
+    @Scheduled(initialDelay = 120 * 1000, fixedDelay = 120 * 1000)
     public void fsckTask() {
-        // 1. 只有 Master 节点才执行 FSCK 任务
-        if (!metaService.isMaster()) {
+        if (!registService.isLeader()) {
+            log.trace("当前节点不是 Leader，跳过本次 Fsck 任务。");
             return;
         }
 
-        log.info("【FSCK】开始执行文件系统健康检查...");
+        log.info("--- [Fsck任务启动] --- Leader 节点开始执行全量文件系统健康检查...");
 
-        // 2. 从 MetaService 获取当前系统状态
-        INode rootNode = metaService.getFileSystemRoot("default"); // 假设MetaService提供此方法
-        List<DataServerMsg> liveDataServers = metaService.getLiveDataServers(); // 假设MetaService提供此方法
+        try {
 
-        if (rootNode == null) {
-            log.warn("【FSCK】无法获取文件系统根节点，检查中止。");
-            return;
-        }
+            // a. 获取逻辑视图 (fileSystemRoots) 的引用
+            Map<String, INode> logicalViewRoots = metaService.getFileSystemRoots();
+            //   从逻辑视图中提取出 Block -> Locations 的映射
+            Map<String, Set<String>> logicalBlockView = metaService.buildLogicalBlockView(logicalViewRoots);
 
-        // 将存活的DataServer列表转换为Set，便于快速查找
-        final Set<String> liveDataServerAddresses = liveDataServers.stream()
-                .map(ds -> ds.getHost() + ":" + ds.getPort())
-                .collect(Collectors.toSet());
+            // b. 获取物理视图
+            Map<String, List<String>> physicalBlockView = metaService.getCopiesInfo();
 
-        // 3. 启动递归扫描
-        traverseAndCheck(rootNode, liveDataServerAddresses);
+            Set<String> allLogicalBlocks = logicalBlockView.keySet();
+            Set<String> allPhysicalBlocks = physicalBlockView.keySet();
 
-        log.info("【FSCK】文件系统健康检查完成。");
-    }
+            log.info("Fsck 检查开始. 逻辑视图中块数量: {}, 物理视图中块数量: {}", allLogicalBlocks.size(), allPhysicalBlocks.size());
 
-    /**
-     * 递归遍历元数据树，检查所有文件。
-     * @param node 当前节点
-     * @param liveDataServerAddresses 存活的DataServer地址集合
-     */
-    private void traverseAndCheck(INode node, Set<String> liveDataServerAddresses) {
-        if (node instanceof FileNode) {
-            checkFileReplicas((FileNode) node, liveDataServerAddresses);
-        } else if (node instanceof DirectoryNode) {
-            for (INode child : ((DirectoryNode) node).getChildren().values()) {
-                traverseAndCheck(child, liveDataServerAddresses);
+            //  以逻辑视图为准，检查副本数是否一致
+            for (String blockId : allLogicalBlocks) {
+                Set<String> expectedLocations = logicalBlockView.getOrDefault(blockId, Collections.emptySet());
+                List<String> actualLiveLocations = physicalBlockView.getOrDefault(blockId, Collections.emptyList());
+
+                if (actualLiveLocations.size() < DEFAULT_REPLICA_COUNT) {
+                    log.warn("[Fsck] 发现副本不足的块: {}. 期望位置: {}, 实际存活位置: {}", blockId, expectedLocations, actualLiveLocations);
+                    recoverUnderReplicatedBlock(blockId, actualLiveLocations, expectedLocations, logicalViewRoots);
+                } else if (actualLiveLocations.size() > DEFAULT_REPLICA_COUNT) {
+                    log.warn("[Fsck] 发现副本过多的块: {}. 期望位置: {}, 实际存活位置: {}", blockId, expectedLocations, actualLiveLocations);
+                    recoverOverReplicatedBlock(blockId, actualLiveLocations, logicalViewRoots);
+                }else{  // 数量正确，检查并清理幽灵副本记录
+                    Set<String> actualSet = new HashSet<>(actualLiveLocations);
+                    Set<String> ghostReplicas = new HashSet<>(expectedLocations);
+                    ghostReplicas.removeAll(actualSet);
+                    if (!ghostReplicas.isEmpty()) {
+                        FileNodeContext fileNodeContext = metaService.findFileNodeForBlock(blockId);
+                        log.warn("[Fsck] 发现块 {} (副本数正常) 的幽灵副本记录: {}。将进行清理。", blockId, ghostReplicas);
+                        for (String ghostLocation : ghostReplicas) {
+                            // 从元数据中移除这个无效的位置
+                            metaService.removeBlockReplicaLocation(fileNodeContext.getFileNode(), fileNodeContext.getFileSystemName(), blockId, ghostLocation);
+                        }
+                    }
+                }
             }
-        }
-    }
-
-    /**
-     * 检查单个文件的所有数据块的副本健康状况。
-     * @param fileNode 要检查的文件节点
-     * @param liveDataServerAddresses 存活的DataServer地址集合
-     */
-    private void checkFileReplicas(FileNode fileNode, Set<String> liveDataServerAddresses) {
-        // 1. 对文件内所有副本按 blockId 进行分组
-        Map<String, List<ReplicaData>> blockMap = fileNode.getReplicaData().stream()
-                .collect(Collectors.groupingBy(replica -> replica.id));
-
-        // 2. 遍历每一个逻辑块
-        for (Map.Entry<String, List<ReplicaData>> entry : blockMap.entrySet()) {
-            String blockId = entry.getKey();
-            List<ReplicaData> replicas = entry.getValue();
-
-            // 3. 计算当前存活的副本数
-            List<ReplicaData> liveReplicas = replicas.stream()
-                    .filter(replica -> liveDataServerAddresses.contains(replica.dsNode))
-                    .collect(Collectors.toList());
-
-            int expectedReplicas = 3; // 系统要求的副本数
-            int liveReplicaCount = liveReplicas.size();
-
-            // 4. 判断是否需要修复
-            if (liveReplicaCount < expectedReplicas) {
-                log.warn("【FSCK】发现副本不足！文件: {}, 块ID: {}, 预期副本数: {}, 存活副本数: {}",
-                        fileNode.getPath(), blockId, expectedReplicas, liveReplicaCount);
-
-                // 5. 触发修复流程
-                initiateReplication(blockId, liveReplicas, liveDataServerAddresses, expectedReplicas - liveReplicaCount);
+            //   以物理视图为准，检查孤儿块
+            for (String blockId : allPhysicalBlocks) {
+                if (!allLogicalBlocks.contains(blockId)) {
+                    List<String> locations = physicalBlockView.get(blockId);
+                    log.warn("[Fsck] 发现孤儿块: {}. 它物理上存在于: {}", blockId, locations);
+                    deleteOrphanBlock(blockId, locations,logicalViewRoots);
+                }
             }
+
+            log.info("--- [Fsck任务完成] ---");
+
+        } catch (Exception e) {
+            log.error("执行 Fsck 任务时发生未知异常", e);
         }
     }
 
-    /**
-     * 启动一个或多个复制任务来修复一个副本不足的数据块。
-     * @param blockId 要修复的块ID
-     * @param liveReplicas 当前存活的副本列表
-     * @param liveDataServerAddresses 所有存活的DS地址
-     * @param numReplicasNeeded 需要额外创建的副本数量
-     */
-    private void initiateReplication(String blockId, List<ReplicaData> liveReplicas, Set<String> liveDataServerAddresses, int numReplicasNeeded) {
-        if (liveReplicas.isEmpty()) {
-            log.error("【FSCK-修复】严重错误：块 {} 的所有副本都已丢失，无法修复！", blockId);
+    // --- 内部辅助方法 ---
+
+
+
+    private void recoverUnderReplicatedBlock(String blockId, List<String> liveLocations, Set<String> expectedLocations, Map<String, INode> roots) throws Exception {
+        if (liveLocations.isEmpty()) {
+            log.error("[恢复流程] 无法恢复块 {}，因为没有存活的副本作为复制源。", blockId);
             return;
         }
 
-        // a. 选择一个存活的副本作为复制源
-        ReplicaData sourceReplica = liveReplicas.get(0);
-        String sourceDsNode = sourceReplica.dsNode;
-
-        // b. 找出所有“候选”的目标DataServer（即存活的、且当前没有这个块副本的DS）
-        List<String> candidateTargetNodes = liveDataServerAddresses.stream()
-                .filter(dsAddress -> liveReplicas.stream().noneMatch(r -> r.dsNode.equals(dsAddress)))
-                .collect(Collectors.toList());
-
-        if (candidateTargetNodes.size() < numReplicasNeeded) {
-            log.warn("【FSCK-修复】没有足够的目标节点来修复块 {}。需要 {} 个，但只找到 {} 个。",
-                    blockId, numReplicasNeeded, candidateTargetNodes.size());
+        FileNodeContext context = metaService.findFileNodeForBlock(blockId); //根据blockId寻找FileNodeContext
+        if (context == null) {
+            log.error("块 {} 在元数据中已无对应文件，可能已被删除。现将其视为孤儿块处理。跳过恢复操作.", blockId);
             return;
         }
 
-        // c. 为每个需要的副本选择一个目标并发送复制指令
-        for (int i = 0; i < numReplicasNeeded; i++) {
-            String targetDsNode = candidateTargetNodes.get(i);
-            log.info("【FSCK-修复】正在为块 {} 启动复制任务：从 {} -> {}", blockId, sourceDsNode, targetDsNode);
+        int replicasToCreate = DEFAULT_REPLICA_COUNT - liveLocations.size();
+        if (replicasToCreate <= 0) {
+            return;
+        }
 
-            // d. 向源DataServer发送HTTP请求，命令它进行复制
-            //    你需要和 DataServer 约定好这个接口
-            String replicateUrl = String.format("http://%s/replicate?blockId=%s&targetDsNode=%s",
-                    sourceDsNode, blockId, targetDsNode);
+        String sourceDataServer = liveLocations.get(0);
 
-            // 这个调用可以是异步的，因为复制可能需要一些时间。
-            // 生产系统会有更复杂的任务管理和状态跟踪。
-            // 这里我们用一个简单的同步POST调用来模拟。
-            String response = HttpClientUtil.doPost(replicateUrl, null, -1);
+        List<String> targetDataServers = metaService.selectTargetDataServers(replicasToCreate, new ArrayList<>(expectedLocations));
+
+        if (targetDataServers.isEmpty()) {
+            log.warn("[恢复流程] 没有足够的目标DataServer来恢复块 {}。需要 {}, 可用 0。", blockId, replicasToCreate);
+            return;
+        }
+        for (String target : targetDataServers) {
+            log.info("[恢复流程] 下达指令：从 {} 复制块 {} 到 {}", sourceDataServer, blockId, target);
+            String replicateUrl = String.format("http://%s/replicate?blockId=%s&targetDsNode=%s", sourceDataServer, blockId, target);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("fileSystemName", context.getFileSystemName());
+            String response = HttpClientUtil.doPost(replicateUrl, headers);
+
             if (response != null && response.contains("OK")) {
-                log.info("【FSCK-修复】成功向 {} 发送复制指令。", sourceDsNode);
-                // e. 成功后，需要更新元数据
-                metaService.addReplicaToBlock(blockId, targetDsNode); // 假设MetaService提供此方法
+                log.info("[恢复流程] 成功将块 {} 复制到 {}", blockId, target);
+                // 驱动视图统一：更新逻辑视图（内存和数据库）
+                FileNode fileNode = context.getFileNode();
+                String fsName = context.getFileSystemName();
+                metaService.updateLogicalViewForNewReplica(fileNode, fsName,blockId, target);
             } else {
-                log.error("【FSCK-修复】向 {} 发送复制指令失败。", sourceDsNode);
+                log.error("[恢复流程] 复制块 {} 到 {} 失败! 响应: {}", blockId, target, response);
             }
         }
     }
+
+    private void recoverOverReplicatedBlock(String blockId, List<String> liveLocations, Map<String, INode> roots) {
+        FileNodeContext fileNodeContext = metaService.findFileNodeForBlock(blockId);
+        if (fileNodeContext == null) {
+            log.error("[恢复流程] 副本过多的块 {} 在元数据中没有对应文件。现将其视为孤儿块处理。", blockId);
+            deleteOrphanBlock(blockId, liveLocations,roots);
+            return;
+        }
+
+        int replicasToRemove = liveLocations.size() - DEFAULT_REPLICA_COUNT;
+        log.info("[恢复流程] 开始为块 {} 清理 {} 个多余副本...", blockId, replicasToRemove);
+
+        // 简单地随机选择要删除的副本
+        Collections.shuffle(liveLocations);
+        List<String> targetsToRemove = liveLocations.subList(0, replicasToRemove);
+
+        for (String targetDs : targetsToRemove) {
+            if (deleteBlockOnDataServer(blockId, targetDs,fileNodeContext.getFileSystemName())) {
+                // 驱动视图统一：更新逻辑视图（内存和数据库）
+                metaService.updateLogicalViewForRemovedReplica(fileNodeContext.getFileNode(), fileNodeContext.getFileSystemName(),blockId, targetDs);
+            }
+        }
+    }
+
+    private void deleteOrphanBlock(String blockId, List<String> locations, Map<String, INode> roots) {
+        Set<String> allFileSystemNames = roots.keySet();
+        if (allFileSystemNames.isEmpty()) {
+            allFileSystemNames.add("default");
+        }
+        for (String dsNode : locations) {
+            boolean deletedOnDs = false;
+            for (String fsName : allFileSystemNames) {
+                deleteBlockOnDataServer(blockId, dsNode, fsName);
+            }
+            if (!deletedOnDs) {
+                log.warn("在节点 {} 上未能从任何已知文件系统中删除孤儿块 {}", dsNode, blockId);
+            }
+        }
+    }
+
+    private boolean deleteBlockOnDataServer(String blockId,  String dsNode, String fsName) {
+        log.info("[恢复流程] 下达指令：从 {} 删除块 {}", dsNode, blockId);
+        try {
+            // DataServer需要一个能删除单个块的接口
+            String deleteUrl = String.format("http://%s/delete?blockId=%s", dsNode, blockId);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("fileSystemName", fsName);
+            String response = HttpClientUtil.doDelete(deleteUrl, headers);
+            if (response != null && "OK".equalsIgnoreCase(response.trim())) {
+                log.info("[恢复流程] 成功在 {} 上删除了块 {}", dsNode, blockId);
+                return true;
+            } else {
+                log.error("[恢复流程] 从 {} 删除块 {} 失败。响应: {}", dsNode, blockId, response);
+                return false;
+            }
+        } catch (Exception e) {
+            log.error("[恢复流程] 从 {} 删除块 {} 时发生异常", dsNode, blockId, e);
+            return false;
+        }
+    }
+
+
+
 }

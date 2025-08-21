@@ -1,6 +1,7 @@
 package com.ksyun.campus.metaserver.util;
 
 import lombok.extern.slf4j.Slf4j;
+import org.apache.hc.client5.http.classic.methods.HttpDelete;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.client5.http.config.RequestConfig;
@@ -14,12 +15,14 @@ import org.apache.hc.core5.http.HttpEntity;
 import org.apache.hc.core5.http.ParseException;
 import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.io.entity.InputStreamEntity;
+import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 @Slf4j
 public class HttpClientUtil {
@@ -69,7 +72,106 @@ public class HttpClientUtil {
             throw new RuntimeException(e);
         }
     }
+    public static String doPostWithJson(String url, Map<String, String> headers, String jsonBody) {
+        HttpPost httpPost = new HttpPost(url);
 
+        // 添加请求头
+        if (headers != null) {
+            headers.forEach(httpPost::addHeader);
+        }
+
+        // 设置Content-Type为application/json（如果没有手动设置）
+        if (headers == null || !headers.containsKey("Content-Type")) {
+            httpPost.addHeader("Content-Type", "application/json");
+        }
+
+        // 设置JSON请求体
+        if (jsonBody != null) {
+            StringEntity stringEntity = new StringEntity(jsonBody, ContentType.APPLICATION_JSON);
+            httpPost.setEntity(stringEntity);
+        }
+
+        try (CloseableHttpResponse response = getHttpClient().execute(httpPost)) {
+            return handleResponse(url, response);
+        } catch (IOException e) {
+            log.error("【HttpClientUtil】执行POST请求时发生IO异常, URL: {}", url, e);
+            return null;
+        } catch (ParseException e) {
+            throw new RuntimeException(e);
+        }
+    }
+    /**
+     * 执行一个带有自定义请求头的 HTTP DELETE 请求。
+     *
+     * @param url     请求的目标URL。
+     * @param headers 一个包含请求头键值对的 Map。
+     * @return 服务器的响应体字符串，如果请求失败或状态码非2xx，则返回 null。
+     */
+    public static String doDelete(String url, Map<String, String> headers) {
+        // 1. 创建 HttpDelete 请求对象
+        HttpDelete httpDelete = new HttpDelete(url);
+
+        // 2. 添加请求头
+        if (headers != null && !headers.isEmpty()) {
+            headers.forEach(httpDelete::addHeader);
+        }
+
+        // 3. 执行请求并处理响应
+        try (CloseableHttpResponse response = getHttpClient().execute(httpDelete)) {
+            // 4. 复用统一的响应处理逻辑
+            return handleResponse(url, response);
+        } catch (IOException e) {
+            log.error("【HttpClientUtil】执行DELETE请求时发生IO异常, URL: {}", url, e);
+            return null;
+        } catch (ParseException e) {
+            log.error("【HttpClientUtil】解析DELETE响应时发生错误, URL: {}", url, e);
+            return null;
+        }
+    }
+
+    /**
+     * 执行一个不带任何请求体的 POST 请求。
+     * 这种请求通常用于触发一个远程的动作或命令。
+     *
+     * @param url 请求的目标URL，所有参数都应包含在URL中。
+     * @return 服务器的响应体字符串，如果请求失败或状态码非2xx，则返回 null。
+     */
+    public static String doPost(String url) {
+        HttpPost httpPost = new HttpPost(url);
+        try (CloseableHttpResponse response = getHttpClient().execute(httpPost)) {
+            return handleResponse(url, response);
+        } catch (IOException e) {
+            log.error("【HttpClientUtil】执行POST请求时发生IO异常, URL: {}", url, e);
+            return null;
+        } catch (ParseException e) {
+            log.error("【HttpClientUtil】解析POST响应时发生错误, URL: {}", url, e);
+            return null;
+        }
+    }
+    /**
+     * 执行一个带有自定义请求头、但不带请求体的 POST 请求。
+     *
+     * @param url     请求的目标URL。
+     * @param headers 一个包含请求头键值对的 Map。
+     * @return 服务器的响应体字符串，如果请求失败或状态码非2xx，则返回 null。
+     */
+    public static String doPost(String url, Map<String, String> headers) {
+        HttpPost httpPost = new HttpPost(url);
+
+        if (headers != null && !headers.isEmpty()) {
+            headers.forEach(httpPost::addHeader);
+        }
+
+        try (CloseableHttpResponse response = getHttpClient().execute(httpPost)) {
+            return handleResponse(url, response);
+        } catch (IOException e) {
+            log.error("【HttpClientUtil】执行带请求头的POST时发生IO异常, URL: {}", url, e);
+            return null;
+        } catch (ParseException e) {
+            log.error("【HttpClientUtil】解析POST响应时发生错误, URL: {}", url, e);
+            return null;
+        }
+    }
     public static String doPost(String url, InputStream inputStream, long length) {
         HttpPost httpPost = new HttpPost(url);
 

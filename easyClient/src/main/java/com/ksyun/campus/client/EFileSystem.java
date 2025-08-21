@@ -7,212 +7,273 @@ import com.ksyun.campus.client.domain.FileType;
 import com.ksyun.campus.client.domain.StatInfo;
 import com.ksyun.campus.client.util.HttpClientUtil;
 import com.ksyun.campus.client.util.ZkUtil;
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * EFileSystem 客户端SDK，提供与分布式文件系统交互的接口。
+ * 分布式文件系统的客户端实现。
+ * 封装了与后端服务（MetaServer, DataServer）的交互细节，
  */
 @Slf4j
+@Setter
+@Getter
 public class EFileSystem extends FileSystem implements AutoCloseable {
 
-    private static final String DEFAULT_ZK_ADDRESS = "127.0.0.1:2181";
-    private final ZkUtil zkUtil;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    /**
-     * 默认构造函数，使用 "default" 作为文件系统名。
-     */
+    // --- 重试相关的常量 ---
+    private static final int MAX_RETRIES = 3; // 定义最大重试次数
+    private static final long RETRY_INTERVAL_MS = 1000; // 定义重试之间的等待间隔（毫秒）
+
+
     public EFileSystem() {
         this("default");
     }
 
-    /**
-     * 带 fileSystemName 的构造函数。
-     */
     public EFileSystem(String fileSystemName) {
-        this(fileSystemName, DEFAULT_ZK_ADDRESS);
-    }
-
-    /**
-     * 全能构造函数，完成所有初始化。
-     */
-    private EFileSystem(String fileSystemName, String zkAddress) {
         this.defaultFileSystemName = fileSystemName;
-        log.info("【EFS客户端】初始化，文件系统名: '{}', ZK地址: '{}'", this.defaultFileSystemName, zkAddress);
-        this.zkUtil = new ZkUtil(zkAddress);
-        this.zkUtil.init();
+    }
+    // --- 公共 API 方法 ---
+    public void setDefaultFileSystemName(String fileSystemName) {
+        this.defaultFileSystemName = fileSystemName;
     }
 
-    /**
-     * 从ZooKeeper获取主MetaServer的地址。
-     */
-    private String getMetaServerUrl() {
-        String address = this.zkUtil.getMasterServerAddress();
-        if (address == null || address.isEmpty()) {
-            log.error("【EFS客户端】无法获取主 MetaServer 地址，请检查 ZK 和 MetaServer 服务状态。");
+    public FSInputStream open(String path) throws Exception {
+        return executeWithRetry(metaServerUrl -> {
+            String url = metaServerUrl + "/open?path=" + path;
+            HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doGetAndGetResponse(url, createApiHeaders());
+
+            if (response.isSuccess()) {
+                StatInfo statInfo = objectMapper.readValue(response.getBody(), StatInfo.class);
+                if (statInfo != null && statInfo.getType() == FileType.File) {
+                    return new FSInputStream(statInfo, this.defaultFileSystemName);
+                }
+                throw new IllegalArgumentException("打开文件失败：路径不是一个文件或不存在。");
+            } else if (isClientError(response.getStatusCode())) {
+                throw new IllegalArgumentException("打开文件失败，服务器返回客户端错误: " + response.getBody());
+            } else {
+                throw new IOException("打开文件失败，服务器返回可重试错误 (状态码: " + response.getStatusCode() + ")");
+            }
+        });
+    }
+
+
+    public FSOutputStream create(String path) throws Exception {
+        return executeWithRetry(metaServerUrl -> {
+            String url = metaServerUrl + "/create?path=" + path;
+            HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doPostAndGetResponse(url, createApiHeaders(), null, -1);
+            if (response.isSuccess()) {
+                return new FSOutputStream(path, metaServerUrl, this.defaultFileSystemName);
+            }
+            // 写操作的任何失败都认为是可重试的
+            throw new IOException("创建文件失败：MetaServer 返回错误 (状态码: " + response.getStatusCode() + ", 响应: " + response.getBody() + ")");
+        });
+    }
+
+
+    public boolean mkdir(String path) throws Exception {
+        return executeWithRetry(metaServerUrl -> {
+            String url = metaServerUrl + "/mkdir?path=" + path;
+            HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doPostAndGetResponse(url, createApiHeaders(), null, -1);
+            if (response.isSuccess()) {
+                return true;
+            }
+            throw new IOException("mkdir 失败，状态码: " + response.getStatusCode());
+        });
+    }
+
+
+    public boolean delete(String path) throws Exception {
+        return executeWithRetry(metaServerUrl -> {
+            String url = metaServerUrl + "/delete?path=" + path;
+            HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doPostAndGetResponse(url, createApiHeaders(), null, -1);
+            if (response.isSuccess()) {
+                return true;
+            }
+            throw new IOException("delete 失败，状态码: " + response.getStatusCode());
+        });
+    }
+
+
+    public StatInfo getFileStats(String path) throws Exception {
+        return executeWithRetry(metaServerUrl -> {
+            String url = metaServerUrl + "/stats?path=" + path;
+            HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doGetAndGetResponse(url, createApiHeaders());
+
+            if (response.isSuccess()) {
+                return objectMapper.readValue(response.getBody(), StatInfo.class);
+            } else if (response.getStatusCode() == 404) {
+                log.info("路径 '{}' 不存在 (404)。", path);
+                return null; // 404 是业务结果，不是错误，直接返回 null
+            } else if (isClientError(response.getStatusCode())) {
+                throw new IllegalArgumentException("获取状态失败，服务器返回客户端错误: " + response.getBody());
+            } else {
+                throw new IOException("服务器返回可重试错误 (状态码: " + response.getStatusCode() + ")");
+            }
+        });
+    }
+
+
+    public List<StatInfo> listFileStats(String path) throws Exception {
+        return executeWithRetry(metaServerUrl -> {
+            String url = metaServerUrl + "/listdir?path=" + path;
+            HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doGetAndGetResponse(url, createApiHeaders());
+            if (response.isSuccess()) {
+                return objectMapper.readValue(response.getBody(), new TypeReference<List<StatInfo>>() {});
+            } else if (isClientError(response.getStatusCode())) {
+                throw new IllegalArgumentException("列出目录失败: " + response.getBody());
+            } else {
+                throw new IOException("列出目录失败，状态码: " + response.getStatusCode());
+            }
+        });
+    }
+
+
+    public ClusterInfo getClusterInfo() throws Exception {
+        // getClusterInfo 通常用于诊断，失败了就直接失败，不进行复杂的重试。
+        String metaServerUrl = getMetaServerUrlSafe();
+        if (metaServerUrl == null) {
+            log.error("获取集群信息失败：无法找到主 MetaServer。");
             return null;
         }
-        return "http://" + address;
+        String url = metaServerUrl + "/getClusterInfo";
+        HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doGetAndGetResponse(url, createApiHeaders());
+        if (!response.isSuccess()) {
+            log.error("获取集群信息失败：MetaServer 返回错误 (状态码: {})", response.getStatusCode());
+            return null;
+        }
+        return objectMapper.readValue(response.getBody(), ClusterInfo.class);
+    }
+    public Map<String, List<String>> getCopiesInfo() throws Exception {
+        log.info("正在获取副本信息...");
+        String metaServerUrl = getMetaServerUrl();
+        if (metaServerUrl == null) return null;
+
+        String url = metaServerUrl + "/getCopiesInfo";
+        HttpClientUtil.HttpResponseWrapper response = HttpClientUtil.doGetAndGetResponse(url, createApiHeaders());
+
+        if (!response.isSuccess()) {
+            log.error("获取副本信息失败：MetaServer 返回错误 (状态码: {})", response.getStatusCode());
+            return null;
+        }
+
+        try {
+            // 使用 TypeReference 明确指定泛型类型 Map<String, List<String>>
+            return objectMapper.readValue(
+                    response.getBody(),
+                    new TypeReference<Map<String, List<String>>>() {}
+            );
+        } catch (Exception e) {
+            log.error("反序列化副本信息失败", e); // 建议添加日志，便于排查问题
+            return null;
+        }
+    }
+
+
+    // --- 核心执行模板 ---
+
+    /**
+     * 内部核心执行模板，封装了 Leader 发现、操作执行和智能重试的逻辑。
+     * @param <T> 操作的返回值类型。
+     * @param action 一个 Lambda 表达式，代表要执行的具体远程操作。
+     * @return 操作的返回值。
+     * @throws IOException 如果是可重试错误且达到最大次数。
+     * @throws IllegalArgumentException 如果是不可重试的业务错误。
+     */
+    private <T> T executeWithRetry(RemoteAction<T> action) throws IOException {
+        int attempt = 0;
+        Exception lastRetryableException = null;
+
+        while (attempt < MAX_RETRIES) {
+            attempt++;
+            String metaServerUrl = getMetaServerUrlSafe();
+            if (metaServerUrl == null) {
+                log.warn("尝试 #{}: 未找到活动的 Master 节点，将在 {}ms 后重试。", attempt, RETRY_INTERVAL_MS);
+                sleep(RETRY_INTERVAL_MS);
+                continue;
+            }
+
+            try {
+                log.debug("尝试 #{}: 正在向 Master '{}' 发送请求...", attempt, metaServerUrl);
+                return action.execute(metaServerUrl);
+            } catch (IllegalArgumentException e) {
+                // [核心逻辑] 捕获到 IllegalArgumentException，我们约定它为不可重试的业务错误。
+                log.error("收到不可重试的业务错误, 操作立即失败: {}", e.getMessage());
+                // 直接将这个异常抛出，中断重试循环。
+                throw e;
+            } catch (Exception e) {
+                // 捕获所有其他异常 (IOException 等)，这些都是可重试的。
+                lastRetryableException = e;
+                log.error("尝试 #{}: 操作失败 (Master: {}), 将在 {}ms 后重试。错误: {}",
+                        attempt, metaServerUrl, e.getMessage());
+                sleep(RETRY_INTERVAL_MS);
+            }
+        }
+        throw new IOException("操作失败，已达到最大重试次数 (" + MAX_RETRIES + ")。", lastRetryableException);
+    }
+
+    public String getDefaultFileSystemName() {
+        return defaultFileSystemName;
     }
 
     /**
-     * 创建一个包含当前文件系统名称的 HTTP Headers Map。
-     * @return 包含 "X-FileSystem-Name" 的 Map
+     * 功能接口，用于将具体的操作逻辑作为 Lambda 表达式传递。
+     * <p>
+     * <b>实现约定:</b>
+     * <ul>
+     *   <li>如果操作成功，正常返回结果。</li>
+     *   <li>如果遇到不可重试的业务错误 (如 4xx)，应抛出 {@link IllegalArgumentException}。</li>
+     *   <li>如果遇到可重试的网络/服务器错误 (如 5xx)，应抛出 {@link IOException}。</li>
+     * </ul>
      */
+    @FunctionalInterface
+    private interface RemoteAction<T> {
+        T execute(String metaServerUrl) throws Exception;
+    }
+
+
+    // --- 私有辅助方法 ---
+
     private Map<String, String> createApiHeaders() {
         Map<String, String> headers = new HashMap<>();
-        headers.put("X-FileSystem-Name", this.defaultFileSystemName);
+        headers.put("fileSystemName", this.defaultFileSystemName);
         return headers;
     }
 
+    private String getMetaServerUrl() throws Exception {
+        return "http://" + ZkUtil.getMaster();
+    }
 
-    public FSInputStream open(String path) {
-        log.info("【EFS客户端】正在尝试打开文件: {}", path);
-        String metaServerUrl = getMetaServerUrl();
-        if (metaServerUrl == null) {
-            log.error("【EFS客户端】打开文件 '{}' 失败：无法找到主 MetaServer。", path);
-            return null;
-        }
-
-        String url = metaServerUrl + "/open?path=" + path;
-        String statInfoJson = HttpClientUtil.doGet(url, createApiHeaders());
-
-        if (statInfoJson == null) {
-            log.error("【EFS客户端】打开文件 '{}' 失败：无法从 MetaServer 获取文件元数据。", path);
-            return null;
-        }
-
+    private String getMetaServerUrlSafe() {
         try {
-            StatInfo statInfo = objectMapper.readValue(statInfoJson, StatInfo.class);
-            if (statInfo == null || statInfo.getType() == FileType.Directory) {
-                log.error("【EFS客户端】打开文件 '{}' 失败：路径不是一个文件或不存在。", path);
-                return null;
-            }
-            log.info("【EFS客户端】成功获取文件 '{}' 的元数据，准备创建输入流。", path);
-            // 关键：将 filesystemName 传递给 FSInputStream，以便它在与DataServer通信时使用
-            return new FSInputStream(statInfo, this.defaultFileSystemName);
+            return getMetaServerUrl();
         } catch (Exception e) {
-            log.error("【EFS客户端】打开文件 '{}' 失败：解析文件元数据JSON时出错。", path, e);
             return null;
         }
     }
 
-
-    public FSOutputStream create(String path) {
-        log.info("【EFS客户端】正在尝试创建文件: {}", path);
-        String metaServerUrl = getMetaServerUrl();
-        if (metaServerUrl == null) {
-            log.error("【EFS客户端】创建文件 '{}' 失败：无法找到主 MetaServer。", path);
-            return null;
-        }
-
-        String url = metaServerUrl + "/create?path=" + path;
-        String response = HttpClientUtil.doPost(url, createApiHeaders(), null, -1);
-
-        if (response != null && (response.equalsIgnoreCase("true") || response.contains("OK"))) {
-            log.info("【EFS客户端】成功在 MetaServer 上创建文件条目 '{}'，准备创建输出流。", path);
-            // 关键：将 filesystemName 传递给 FSOutputStream，以便它在与DataServer通信时使用
-            return new FSOutputStream(path, metaServerUrl, this.defaultFileSystemName);
-        } else {
-            log.error("【EFS客户端】创建文件 '{}' 失败：MetaServer 返回错误。响应: {}", path, response);
-            return null;
-        }
-    }
-
-
-    public boolean mkdir(String path) {
-        log.info("【EFS客户端】正在尝试创建目录: {}", path);
-        String metaServerUrl = getMetaServerUrl();
-        if (metaServerUrl == null) return false;
-
-        String url = metaServerUrl + "/mkdir?path=" + path;
-        String response = HttpClientUtil.doPost(url, createApiHeaders(), null, -1);
-        boolean success = response != null && (response.equalsIgnoreCase("true") || response.contains("OK"));
-        log.info("【EFS客户端】创建目录 '{}' {}", path, success ? "成功" : "失败");
-        return success;
-    }
-
-
-    public boolean delete(String path) {
-        log.info("【EFS客户端】正在尝试删除路径: {}", path);
-        String metaServerUrl = getMetaServerUrl();
-        if (metaServerUrl == null) return false;
-
-        String url = metaServerUrl + "/delete?path=" + path;
-        String response = HttpClientUtil.doPost(url, createApiHeaders(), null, -1);
-        boolean success = response != null && (response.equalsIgnoreCase("true") || response.contains("OK"));
-        log.info("【EFS客户端】删除路径 '{}' {}", path, success ? "成功" : "失败");
-        return success;
-    }
-
-
-    public StatInfo getFileStats(String path) {
-        log.info("【EFS客户端】正在获取路径状态: {}", path);
-        String metaServerUrl = getMetaServerUrl();
-        if (metaServerUrl == null) return null;
-
-        String url = metaServerUrl + "/getstatus?path=" + path;
-        String responseJson = HttpClientUtil.doGet(url, createApiHeaders());
-        if (responseJson == null) return null;
-
+    private void sleep(long millis) {
         try {
-            return objectMapper.readValue(responseJson, StatInfo.class);
-        } catch (Exception e) {
-            log.error("【EFS客户端】解析 StatInfo JSON 失败: {}", responseJson, e);
-            return null;
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
-
-    public List<StatInfo> listFileStats(String path) {
-        log.info("【EFS客户端】正在列出目录内容: {}", path);
-        String metaServerUrl = getMetaServerUrl();
-        if (metaServerUrl == null) return Collections.emptyList();
-
-        String url = metaServerUrl + "/liststatus?path=" + path;
-        String responseJson = HttpClientUtil.doGet(url, createApiHeaders());
-        if (responseJson == null) return Collections.emptyList();
-
-        try {
-            return objectMapper.readValue(responseJson, new TypeReference<List<StatInfo>>() {});
-        } catch (Exception e) {
-            log.error("【EFS客户端】解析 List<StatInfo> JSON 失败: {}", responseJson, e);
-            return Collections.emptyList();
-        }
+    private boolean isClientError(int statusCode) {
+        return statusCode >= 400 && statusCode < 500;
     }
 
-    public ClusterInfo getClusterInfo() {
-        log.info("【EFS客户端】正在获取集群信息...");
-        String metaServerUrl = getMetaServerUrl();
-        if (metaServerUrl == null) return null;
-
-        String url = metaServerUrl + "/getclusterinfo";
-        String responseJson = HttpClientUtil.doGet(url, createApiHeaders());
-        if (responseJson == null) return null;
-
-        try {
-            return objectMapper.readValue(responseJson, ClusterInfo.class);
-        } catch (Exception e) {
-            log.error("【EFS客户端】解析 ClusterInfo JSON 失败: {}", responseJson, e);
-            return null;
-        }
-    }
-
-    /**
-     * 实现 AutoCloseable 接口，用于释放资源。
-     * 当使用 try-with-resources 语法时，此方法会被自动调用。
-     */
     @Override
     public void close() {
-        log.info("【EFS客户端】正在关闭，将销毁 ZkUtil 并关闭 HttpClient...");
-        if (this.zkUtil != null) {
-            this.zkUtil.destroy();
-        }
-        HttpClientUtil.shutdown();
+        log.info("【EFileSystem】实例正在关闭...");
+        // ZkUtil 和 HttpClientUtil 通常有自己的关闭钩子，这里无需显式调用。
     }
 }

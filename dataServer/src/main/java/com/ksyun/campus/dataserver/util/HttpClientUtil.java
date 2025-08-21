@@ -39,7 +39,7 @@ public class HttpClientUtil {
                     PoolingHttpClientConnectionManager connectionManager = new PoolingHttpClientConnectionManager();
                     connectionManager.setMaxTotal(config.getMaxConnections());
                     connectionManager.setDefaultMaxPerRoute(config.getMaxConnections());
-
+                    connectionManager.setDefaultMaxPerRoute(config.getMaxConnectionsPerRoute());
                     RequestConfig requestConfig = RequestConfig.custom()
                             .setConnectTimeout(Timeout.ofMilliseconds(config.getConnectionTimeOut()))
                             .setResponseTimeout(Timeout.ofMilliseconds(config.getSocketTimeOut()))

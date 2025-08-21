@@ -1,5 +1,6 @@
 package com.ksyun.campus.dataserver.services;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.List;
 
 /**
  * DataService 的本地文件系统实现类。
@@ -87,7 +89,7 @@ public class LocalDataService implements DataService {
             log.warn("【DataService】写入请求被拒绝，因为 fileSystemName, blockId 或 inputStream 为 null。");
             return false;
         }
-
+            log.info("写入开始");
         try {
             // 1. 构建命名空间目录的路径 (e.g., /data/minfs/dataserver/my-fs)
             Path namespaceDir = this.instanceRootPath.resolve(fileSystemName);
@@ -97,7 +99,7 @@ public class LocalDataService implements DataService {
 
             // 3. 构建最终的完整文件路径 (e.g., /data/minfs/dataserver/my-fs/blk-123)
             Path filePath = namespaceDir.resolve(blockId);
-
+            log.info("开始写入{}", inputStream.available());
             // 4. 使用 java.nio.file.Files.copy() 方法，这是一个高效且现代的文件操作方式。
             //    它能很好地处理大文件，因为它在内部使用了缓冲区。
             //    StandardCopyOption.REPLACE_EXISTING 选项表示如果同名文件已存在，则直接覆盖它。
@@ -177,4 +179,73 @@ public class LocalDataService implements DataService {
             return false;
         }
     }
+    /**
+     * 批量删除本地磁盘指定命名空间下的多个数据块文件。
+     *
+     * @param fileSystemName 要在哪个文件系统（命名空间）下操作
+     * @param blockIds       要删除的数据块ID列表
+     * @return 批量删除结果统计信息
+     */
+    public BatchDeleteResult deleteBlocks(String fileSystemName, List<String> blockIds) {
+        if (fileSystemName == null || fileSystemName.isEmpty() || blockIds == null || blockIds.isEmpty()) {
+            return new BatchDeleteResult(0, 0, 0, 0);
+        }
+        //批量删除 记录成功个数和失败个数
+        int successCount = 0;
+        int notFoundCount = 0;
+        int errorCount = 0;
+        int invalidParamCount = 0;
+
+        for (String blockId : blockIds) {
+            if (blockId == null || blockId.trim().isEmpty()) {
+                invalidParamCount++;
+                continue;
+            }
+
+            String trimmedBlockId = blockId.trim();
+            try {
+                Path filePath = this.instanceRootPath.resolve(fileSystemName).resolve(trimmedBlockId);
+                boolean deleted = Files.deleteIfExists(filePath);
+                if (deleted) {
+                    successCount++;
+                    log.info("【DataService】成功从命名空间 '{}' 删除本地数据块 '{}'", fileSystemName, trimmedBlockId);
+                } else {
+                    notFoundCount++;
+                }
+            } catch (IOException e) {
+                errorCount++;
+                log.error("【DataService】从命名空间 '{}' 删除数据块 '{}' 时发生IO异常", fileSystemName, trimmedBlockId, e);
+            }
+        }
+
+        return new BatchDeleteResult(successCount, notFoundCount, errorCount, invalidParamCount);
+    }
+
+    /**
+     * 批量删除操作的结果统计信息
+     */
+    @Getter
+    public static class BatchDeleteResult {
+        // Getters
+        private final int successCount;
+        private final int notFoundCount;
+        private final int errorCount;
+        private final int invalidParamCount;
+
+        public BatchDeleteResult(int successCount, int notFoundCount, int errorCount, int invalidParamCount) {
+            this.successCount = successCount;
+            this.notFoundCount = notFoundCount;
+            this.errorCount = errorCount;
+            this.invalidParamCount = invalidParamCount;
+        }
+
+        public int getTotalCount() { return successCount + notFoundCount + errorCount + invalidParamCount; }
+
+        @Override
+        public String toString() {
+            return String.format("BatchDeleteResult{success=%d, notFound=%d, error=%d, invalid=%d}",
+                               successCount, notFoundCount, errorCount, invalidParamCount);
+        }
+    }
+
 }

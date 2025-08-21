@@ -2,6 +2,8 @@ package com.ksyun.campus.metaserver.domain;
 
 
 
+import lombok.ToString;
+
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -9,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 代表文件系统中的一个目录节点。
  * 它实现了 INode 接口，并包含一个用于存储子节点的 Map。
  */
+@ToString
 public class DirectoryNode implements INode {
 
     /**
